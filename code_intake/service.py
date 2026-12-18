@@ -6,14 +6,16 @@ import base64
 import binascii
 import difflib
 import os
+import re
 import string
 import sys
 import threading
 import uuid
 from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import callers, extract, planner, verify, zipintake
+from . import agent, callers, extract, llm, optimize, planner, verify, zipintake
 from .errors import IntakeError
 from .matching import flatten
 from .paths import SKIP_DIRS, iter_files, project_root, rel_of, safe_path
@@ -29,10 +31,16 @@ class Service:
         self.store = store or Store()
         self.plans: OrderedDict[str, tuple[Path, planner.Plan]] = OrderedDict()
         self.bundles: OrderedDict[str, zipintake.Bundle] = OrderedDict()
+        self.compares: OrderedDict[str, optimize.Compare] = OrderedDict()
+        self.agents: OrderedDict[str, agent.Agent] = OrderedDict()
         self.jobs: OrderedDict[str, tuple[Path, verify.Job]] = OrderedDict()
         self.lock = threading.RLock()
 
     def close(self):
+        for a in list(self.agents.values()):
+            a.stop()
+        for c in list(self.compares.values()):
+            c.stop()
         for _, job in list(self.jobs.values()):
             job.stop()
 
@@ -378,3 +386,94 @@ class Service:
                     continue
                 changed.append((f["path"], "\n".join(difflib.unified_diff(a, b, "変更前", "変更後", lineterm=""))))
         return {"text": verify.ai_message(root, d["command"], d["status"], d["log"], changed)}
+
+    # ---- 最適化 ----
+    def optimize(self, project: str, path: str) -> dict:
+        root = project_root(project)
+        r = optimize.analyze(root, path)
+        fixed = r.pop("fixed")
+        if fixed is not None:
+            plan = planner.build_plan(root, path, fixed, "file")
+            plan.infos.insert(0, "最適化の差分です。機能の変更とは別に適用してください。変わるのはimportの行だけです。")
+            plan.items[0].warnings = []
+            r["plan"] = self.keep(root, plan)
+        return r
+
+    def compare(self, pid: str, decisions: dict, name: str, repeat: int = 3) -> dict:
+        """変更の前後で、登録したコマンドの出力と実行時間を比べる。プロジェクト自体には書かない。"""
+        root, ch = self.change(pid, decisions, None)
+        c = self.command(root, name)
+        cmp = optimize.Compare(self.store.home, root, ch, c["command"], c["timeout"], repeat)
+        with self.lock:
+            self.compares[cmp.id] = cmp
+            while len(self.compares) > 10:
+                self.compares.popitem(last=False)
+        return cmp.to_dict()
+
+    def _compare(self, cid: str):
+        if cid not in self.compares:
+            raise IntakeError("比較の記録がありません。", "missing")
+        return self.compares[cid]
+
+    def compare_status(self, cid: str) -> dict:
+        return self._compare(cid).to_dict()
+
+    def compare_stop(self, cid: str) -> dict:
+        c = self._compare(cid)
+        c.stop()
+        return c.to_dict()
+
+    # ---- LLM接続 ----
+    def llm_settings(self) -> dict:
+        return self.store.get("llm", {}) or {}
+
+    def save_llm(self, s: dict) -> dict:
+        clean = {k: str(s.get(k, "")).strip() for k in ("url", "model", "key_env")}
+        if clean["url"]:
+            llm.OpenAICompatible(clean["url"], clean["model"], clean["key_env"])
+        if clean["key_env"] and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", clean["key_env"]):
+            raise IntakeError("環境変数の名前が正しくありません。", "input")
+        self.store.put("llm", clean if clean["url"] else {})
+        return self.llm_info()
+
+    def llm_info(self) -> dict:
+        s = self.llm_settings()
+        host = urlsplit(s["url"]).hostname if s.get("url") else ""
+        return {**s, "connected": bool(s.get("url")), "local": llm.is_local(host) if host else True}
+
+    def agent_start(self, project: str, task: str, max_steps: int = 10) -> dict:
+        root = project_root(project)
+        if not task.strip():
+            raise IntakeError("頼みたいことを書いてください。", "input")
+        client = llm.from_settings(self.llm_settings())
+        if type(client) is llm.LLM:
+            client.complete([])
+        a = agent.Agent(self, root, client, task, max_steps)
+        with self.lock:
+            self.agents[a.id] = a
+            while len(self.agents) > 10:
+                self.agents.popitem(last=False)[1].stop()
+        return a.to_dict()
+
+    def _agent(self, aid: str) -> agent.Agent:
+        if aid not in self.agents:
+            raise IntakeError("AIの作業が見つかりません。", "missing")
+        return self.agents[aid]
+
+    def agent_status(self, aid: str) -> dict:
+        return self._agent(aid).to_dict()
+
+    def agent_approve(self, aid: str, pid: str, decisions: dict, sha: str | None) -> dict:
+        a = self._agent(aid)
+        a.approve(pid, decisions, sha)
+        return a.to_dict()
+
+    def agent_reject(self, aid: str, pid: str, reason: str) -> dict:
+        a = self._agent(aid)
+        a.reject(pid, reason)
+        return a.to_dict()
+
+    def agent_stop(self, aid: str) -> dict:
+        a = self._agent(aid)
+        a.stop()
+        return a.to_dict()

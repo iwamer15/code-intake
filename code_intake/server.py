@@ -41,6 +41,17 @@ ROUTES = {
     "job": lambda s, b: s.job(_str(b, "job")),
     "stop": lambda s, b: s.stop(_str(b, "job")),
     "ai_message": lambda s, b: s.ai_message(_str(b, "job")),
+    "optimize": lambda s, b: s.optimize(_str(b, "project"), _str(b, "path")),
+    "compare": lambda s, b: s.compare(_str(b, "plan"), _decisions(b), _str(b, "name"), _int(b, "repeat")),
+    "compare_status": lambda s, b: s.compare_status(_str(b, "compare")),
+    "compare_stop": lambda s, b: s.compare_stop(_str(b, "compare")),
+    "llm": lambda s, b: s.llm_info(),
+    "save_llm": lambda s, b: s.save_llm(b),
+    "agent_start": lambda s, b: s.agent_start(_str(b, "project"), _str(b, "task"), _int(b, "max")),
+    "agent_status": lambda s, b: s.agent_status(_str(b, "agent")),
+    "agent_approve": lambda s, b: s.agent_approve(_str(b, "agent"), _str(b, "pending"), _decisions(b), b.get("sha")),
+    "agent_reject": lambda s, b: s.agent_reject(_str(b, "agent"), _str(b, "pending"), _str(b, "reason", "")),
+    "agent_stop": lambda s, b: s.agent_stop(_str(b, "agent")),
     "history": lambda s, b: s.history(_str(b, "project", "")),
 }
 

@@ -300,7 +300,8 @@ def _whole(plan: Plan, lines: list[str]) -> bytes:
         doc = TextDoc(b"", enc)
         data = doc.splice([(0, 0, lines)])
     else:
-        data = doc.splice([(0, len(doc.lines), lines)])
+        sm = difflib.SequenceMatcher(None, doc.lines, lines, autojunk=False)
+        data = doc.splice([(a, b, lines[c:d]) for tag, a, b, c, d in sm.get_opcodes() if tag != "equal"])
     _verify(plan, data)
     return data
 

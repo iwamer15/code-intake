@@ -391,6 +391,84 @@ async function verifyTab() {
         await save([...items, {name: name.value, command: cmd.value, timeout: +limit.value}]); name.value = cmd.value = ""; })), out, runArea)];
 }
 
+/* ---- 最適化 ---- */
+function optimizeTab() {
+  const out = h("div"), area = h("div");
+  const path = h("input", {type: "text", cls: "wide", list: "optfiles", placeholder: "例: src/main.py", "aria-label": "調べるファイル"});
+  const list = h("datalist", {id: "optfiles"}, state.files.filter(f => f.endsWith(".py")).map(f => h("option", {value: f})));
+  return [h("section", {cls: "card"}, h("h2", {}, "最適化の候補を調べる"),
+    h("p", {cls: "sub"}, "重複、未使用、遅い箇所を示します。自動で直すのは未使用のimportの削除だけで、機能の変更とは別の差分にします。"),
+    h("div", {cls: "row"}, path, list, act("調べる", out, async () => {
+      const r = await api("optimize", {project: state.project, path: path.value});
+      const parts = [h("h2", {}, `見つかったもの(${r.findings.length}件)`)];
+      parts.push(r.findings.length ? h("table", {cls: "list"}, h("tbody", {}, r.findings.map(f => h("tr", {},
+        h("td", {}, h("span", {cls: "tag"}, f.kind)), h("td", {}, `${f.line}行目`), h("td", {}, h("code", {}, f.text), h("div", {cls: "sub"}, f.detail))))))
+        : box("okbox", "候補は見つかりませんでした。"));
+      if (r.plan) parts.push(h("h2", {}, "未使用importの削除"), compareBox(r.plan), planView(r.plan, {apply: async (d, sha) =>
+        applied(area, await api("apply", {plan: r.plan.plan, decisions: d, sha}))}));
+      area.replaceChildren(...parts);
+    }, "primary")), out), area];
+}
+function compareBox(plan) {
+  const out = h("div"), res = h("div");
+  const sel = h("select", {"aria-label": "比べるコマンド"});
+  api("commands", {project: state.project}).then(r => sel.replaceChildren(...r.items.map(c => h("option", {value: c.name}, c.name))));
+  return h("div", {cls: "note"}, "適用する前に、変更の前後で登録したコマンドを動かし、出力と実行時間を比べられます(プロジェクトの複製で動かします)。",
+    h("div", {cls: "row"}, sel, act("前後を比べる", out, async () => {
+      let c = await api("compare", {plan: plan.plan, decisions: {}, name: sel.value, repeat: 3});
+      const stop = act("中止", out, () => api("compare_stop", {compare: c.compare}));
+      res.replaceChildren(h("p", {}, "比べています…"), stop);
+      while (c.status === "running") { await new Promise(r => setTimeout(r, 500)); c = await api("compare_status", {compare: c.compare}); }
+      if (c.status !== "done") { res.replaceChildren(box("error", c.message || "中止しました。")); return; }
+      const x = c.result;
+      res.replaceChildren(box(x.same ? "okbox" : "warn", `${x.verdict}\n実行時間(${x.repeat}回の中央値): 変更前 ${x.before.seconds}秒 → 変更後 ${x.after.seconds}秒`),
+        h("details", {}, h("summary", {}, "出力"), h("pre", {}, "変更前:\n" + x.before.log + "\n\n変更後:\n" + x.after.log)));
+    })), out, res);
+}
+
+/* ---- AI接続 ---- */
+async function agentTab() {
+  const out = h("div"), area = h("div"), info = await api("llm");
+  const url = h("input", {type: "text", cls: "wide", placeholder: "空欄なら接続なし(例: http://127.0.0.1:8080/v1)", "aria-label": "接続先URL"});
+  const model = h("input", {type: "text", placeholder: "モデル名", "aria-label": "モデル名"});
+  const key = h("input", {type: "text", placeholder: "APIキーの環境変数名(任意)", "aria-label": "APIキーの環境変数名"});
+  url.value = info.url || ""; model.value = info.model || ""; key.value = info.key_env || "";
+  const state2 = h("p", {cls: "sub"});
+  const paint = i => { state2.textContent = i.connected ? `接続先: ${i.url}` + (i.local ? "" : "(社外の可能性があります。コードが送られます)") : "接続なし(既定)"; };
+  paint(info);
+  const task = h("textarea", {placeholder: "頼みたいこと(例: テストが通るように total を直して)", "aria-label": "頼みたいこと"});
+  const steps = h("input", {type: "number", min: "1", max: "50", value: "10", "aria-label": "回数の上限"});
+  const word = {thinking: "AIが考えています", approve: "承認待ち", running: "実行中", done: "完了", failed: "失敗", stopped: "中止", limit: "上限で停止"};
+  async function follow(a) {
+    let shown = "";
+    for (;;) {
+      const key = a.status + (a.pending?.id || "") + a.events.length;
+      if (key !== shown) { shown = key; draw(a); }
+      if (!["thinking", "running"].includes(a.status)) return;
+      await new Promise(r => setTimeout(r, 700));
+      a = await api("agent_status", {agent: a.agent});
+    }
+  }
+  function draw(a) {
+    const err = h("div"), p = a.pending;
+    const pend = [];
+    if (a.status === "approve" && p?.type === "write") pend.push(box("warn", "AIが書き込みを提案しています。内容を確かめ、適用するか却下してください。"),
+      planView(p.plan, {label: "承認して適用", apply: async (d, sha) => follow(await api("agent_approve", {agent: a.agent, pending: p.id, decisions: d, sha}))}));
+    if (a.status === "approve" && p?.type === "run") pend.push(box("warn", `AIが実行を求めています: ${p.name}(${p.command})`),
+      h("div", {cls: "row"}, act("承認して実行", err, async () => follow(await api("agent_approve", {agent: a.agent, pending: p.id, decisions: {}})), "primary")));
+    if (a.status === "approve") pend.push(h("div", {cls: "row"}, act("却下", err, async () => follow(await api("agent_reject", {agent: a.agent, pending: p.id})))));
+    area.replaceChildren(h("section", {cls: "card"}, h("div", {cls: "row"}, h("h2", {}, `${word[a.status]}(${a.steps}/${a.max}回)`), h("span", {cls: "grow"}),
+      ["done", "failed", "stopped", "limit"].includes(a.status) ? null : act("止める", err, async () => draw(await api("agent_stop", {agent: a.agent})))),
+      h("table", {cls: "list"}, h("tbody", {}, a.events.map(e => h("tr", {}, h("td", {cls: "sub"}, e.time), h("td", {}, e.kind), h("td", {}, h("pre", {}, e.text)))))),
+      ...pend, err));
+  }
+  return [h("section", {cls: "card"}, h("h2", {}, "接続先"), h("p", {cls: "sub"}, "OpenAI互換のローカルAPI(llama.cpp、Ollama、LM Studioなど)に接続します。APIキーそのものは保存しません。"),
+      h("div", {cls: "row"}, url, model, key, act("保存", out, async () => paint(await api("save_llm", {url: url.value, model: model.value, key_env: key.value})))), state2, out),
+    h("section", {cls: "card"}, h("h2", {}, "AIに頼む"), h("p", {cls: "sub"}, "AIはファイルを読み、書き込みや実行を提案します。書き込みと実行は、そのたびに承認が必要です。"),
+      task, h("div", {cls: "row"}, h("span", {}, "回数の上限"), steps, act("始める", out, async () => follow(await api("agent_start", {project: state.project, task: task.value, max: +steps.value})), "primary"))),
+    area];
+}
+
 /* ---- 履歴 ---- */
 async function historyTab() {
   const out = h("div"), card = h("section", {cls: "card"});
@@ -406,7 +484,7 @@ async function historyTab() {
   return [card];
 }
 
-const TABS = [["paste", "貼り付け", pasteTab], ["zip", "ZIP", zipTab], ["verify", "検証", verifyTab], ["history", "履歴", historyTab]];
+const TABS = [["paste", "貼り付け", pasteTab], ["zip", "ZIP", zipTab], ["verify", "検証", verifyTab], ["optimize", "最適化", optimizeTab], ["agent", "AI接続", agentTab], ["history", "履歴", historyTab]];
 let current = "paste";
 const views = {};
 async function show(id) {
