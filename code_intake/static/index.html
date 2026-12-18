@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>code-intake</title>
+<style nonce="__NONCE__">
+:root{color-scheme:light dark;--bg:#f5f6f7;--panel:#fff;--ink:#1d2329;--sub:#5b6670;--line:#d5dadf;--accent:#0b62a8;
+--on:#fff;--warn:#8a4b00;--warnbg:#fff4dd;--err:#a51d1d;--errbg:#fdeaea;--ok:#17653a;--add:#dff5e3;--del:#fde3e3;--code:#fafbfc}
+@media(prefers-color-scheme:dark){:root{--bg:#15191d;--panel:#1d2227;--ink:#e6eaed;--sub:#a0abb5;--line:#39424a;
+--accent:#7dbcf0;--on:#0d1a25;--warn:#f3c176;--warnbg:#39290f;--err:#ffa4a4;--errbg:#401d1d;--ok:#86d6a3;--add:#173b24;--del:#472023;--code:#181c20}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Yu Gothic UI","Hiragino Sans",sans-serif}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+header strong{font-size:16px}
+.grow{flex:1}
+nav{display:flex;gap:4px;padding:0 20px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;color:var(--sub);padding:9px 12px;white-space:nowrap}
+nav button[aria-selected=true]{color:var(--ink);border-color:var(--accent);font-weight:600}
+main{max-width:1400px;margin:0 auto;padding:20px}
+section.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
+h2{font-size:16px;margin:0 0 10px}
+h3{font-size:15px;margin:0}
+p{margin:6px 0}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 13px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+button.on{background:var(--accent);border-color:var(--accent);color:var(--on)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=text],input[type=number],select,textarea{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:6px 9px;max-width:100%}
+textarea{width:100%;min-height:200px;font:13px/1.5 ui-monospace,Consolas,"MS Gothic",monospace;resize:vertical}
+input.wide{width:min(520px,100%)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.sub{color:var(--sub);font-size:13px}
+.note,.warn,.error,.okbox{border-radius:6px;padding:8px 12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{background:var(--code);border:1px solid var(--line);color:var(--sub);font-size:13px}
+.warn{background:var(--warnbg);color:var(--warn)}
+.error{background:var(--errbg);color:var(--err)}
+.okbox{border:1px solid var(--ok);color:var(--ok)}
+.item{border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
+.item.todo{border-color:var(--warn)}
+.item.off .diffwrap{opacity:.45}
+.tag{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:1px 7px;color:var(--sub);white-space:nowrap}
+.tag.todo{color:var(--warn);border-color:var(--warn)}
+.diffwrap{overflow:auto;max-height:480px;border:1px solid var(--line);border-radius:6px;margin-top:8px;background:var(--code)}
+table.diff{border-collapse:collapse;width:100%;table-layout:fixed;font:12.5px/1.5 ui-monospace,Consolas,"MS Gothic",monospace;min-width:640px}
+table.diff col.no{width:46px}
+table.diff td{padding:0 8px;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+table.diff td.no{color:var(--sub);text-align:right;user-select:none;padding:0 6px}
+table.diff td.old.x{background:var(--del)}
+table.diff td.new.x{background:var(--add)}
+table.diff tr.skip td{color:var(--sub);text-align:center;border-block:1px solid var(--line)}
+table.list{border-collapse:collapse;width:100%}
+table.list td,table.list th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:420px;font:12.5px/1.5 ui-monospace,Consolas,"MS Gothic",monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.dirs{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:4px}
+.dirs button{display:block;width:100%;text-align:left;border:0;background:none}
+.drop{outline:2px dashed var(--accent);outline-offset:4px}
+.sticky{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:10px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <strong>code-intake</strong>
+  <span id="project" class="sub">プロジェクト未選択</span>
+  <button id="change">フォルダを選ぶ</button>
+  <span class="grow"></span>
+  <button id="quit">終了</button>
+</header>
+<nav id="tabs" role="tablist"></nav>
+<main id="main" aria-live="polite"></main>
+<script nonce="__NONCE__">
+"use strict";
+const token = new URLSearchParams(location.search).get("token") || "";
+const $ = id => document.getElementById(id);
+const state = {project: "", files: []};
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== "list" && typeof v !== "string") e[k] = v;
+    else if (v !== null && v !== undefined) e.setAttribute(k === "cls" ? "class" : k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k);
+  return e;
+}
+async function api(name, body) {
+  let r;
+  try {
+    r = await fetch("/api/" + name, {method: "POST", body: JSON.stringify(body || {}),
+      headers: {"Content-Type": "application/json", "X-Intake-Token": token}});
+  } catch { throw Object.assign(new Error("ツールに接続できません。起動し直してください。"), {code: "offline"}); }
+  const d = await r.json();
+  if (!r.ok) throw Object.assign(new Error(d.error), {code: d.code, detail: d.detail});
+  return d;
+}
+const box = (cls, text) => h("div", {cls, role: cls === "error" ? "alert" : null}, text);
+/* ボタンを押している間は二重に送らない。失敗は out に出す */
+function act(label, out, fn, cls) {
+  const b = h("button", {cls: cls || "", onclick: async () => {
+    b.disabled = true; out.replaceChildren();
+    try { await fn(); } catch (e) { out.replaceChildren(box("error", e.message)); }
+    b.disabled = false;
+  }}, label);
+  return b;
+}
+function diffTable(rows) {
+  const body = rows.map(([t, a, old, b, now]) => t === "skip"
+    ? h("tr", {cls: "skip"}, h("td", {colSpan: 4}, old))
+    : h("tr", {}, h("td", {cls: "no"}, a ?? ""), h("td", {cls: "old" + (t === "equal" || a === null ? "" : " x")}, old),
+        h("td", {cls: "no"}, b ?? ""), h("td", {cls: "new" + (t === "equal" || b === null ? "" : " x")}, now)));
+  return h("div", {cls: "diffwrap", tabIndex: 0}, h("table", {cls: "diff"},
+    h("colgroup", {}, h("col", {cls: "no"}), h("col"), h("col", {cls: "no"}), h("col")), h("tbody", {}, body)));
+}
+
+/* ---- 計画の確認と適用(すべての入口で共通) ---- */
+function planView(plan, opts) {
+  const dec = {}, root = h("div"), out = h("div"), final = h("div");
+  const changed = () => { final.replaceChildren(); out.replaceChildren(); };
+  root.append(h("p", {}, h("strong", {}, plan.path), " ", h("span", {cls: "sub"},
+    `${plan.exists ? "既存" : "新規作成"} / ${plan.encoding} / ${plan.newline}`)));
+  for (const i of plan.infos) root.append(box("note", i));
+  const same = plan.items.filter(i => i.status === "same");
+  if (same.length) root.append(box("note", "変更なし: " + same.map(i => i.label).join("、")));
+  for (const it of plan.items) {
+    if (it.status === "same") continue;
+    const d = dec[it.id] = {decision: it.decision, candidate: it.choice, ack: false, text: null};
+    const card = h("div", {cls: "item"}), diff = h("div");
+    const tag = h("span", {cls: "tag"});
+    const yes = h("button", {onclick: () => { d.decision = "accept"; draw(); changed(); }}, "採用");
+    const no = h("button", {onclick: () => { d.decision = "reject"; draw(); changed(); }}, "却下");
+    const pick = h("select", {"aria-label": "置き場所", onchange: () => {
+      d.candidate = pick.value === "" ? null : +pick.value; draw(); changed(); }},
+      it.choice === null ? h("option", {value: ""}, "置き場所を選んでください") : null,
+      it.candidates.map(c => h("option", {value: String(c.id)}, `${c.label} — 確度${Math.round(c.score * 100)}%`)));
+    pick.value = it.choice === null ? "" : String(it.choice);
+    const why = h("p", {cls: "sub"});
+    const ack = h("input", {type: "checkbox", onchange: () => { d.ack = ack.checked; draw(); changed(); }});
+    const edit = h("textarea", {"aria-label": "内容を編集", hidden: true, spellcheck: false,
+      oninput: () => { d.text = edit.value; changed(); }});
+    edit.value = it.text;
+    const editBtn = h("button", {onclick: () => {
+      edit.hidden = !edit.hidden; editBtn.textContent = edit.hidden ? "内容を編集" : "編集欄を閉じる"; }}, "内容を編集");
+    function draw() {
+      const c = it.candidates.find(x => x.id === d.candidate);
+      const todo = !d.decision || (d.decision === "accept" && !c);
+      tag.textContent = todo ? "要選択" : d.decision === "reject" ? "却下" : c.action === "insert" ? "追加" : "置換";
+      tag.className = "tag" + (todo ? " todo" : "");
+      card.className = "item" + (todo ? " todo" : "") + (d.decision === "reject" ? " off" : "");
+      yes.className = d.decision === "accept" ? "on" : ""; no.className = d.decision === "reject" ? "on" : "";
+      yes.setAttribute("aria-pressed", d.decision === "accept"); no.setAttribute("aria-pressed", d.decision === "reject");
+      why.textContent = c ? `根拠: ${c.basis}` : "";
+      diff.replaceChildren(c ? diffTable(c.rows) : h("pre", {}, it.text));
+    }
+    card.append(h("div", {cls: "row"}, h("h3", {}, `${it.kindLabel} ${it.label}`), tag, h("span", {cls: "grow"}), yes, no),
+      h("div", {cls: "row"}, pick, editBtn), why);
+    for (const w of it.warnings) card.append(box("warn", w));
+    if (it.omissions.length) card.append(h("div", {cls: "warn"},
+      "コードが省略されている疑いがあります。「内容を編集」で補うか、省略でないことを確認するまで適用できません。",
+      h("ul", {}, it.omissions.map(o => h("li", {}, h("code", {}, o.text)))),
+      h("label", {}, ack, " 省略ではない(このまま使う)")));
+    card.append(edit, diff);
+    draw();
+    root.append(card);
+  }
+  const check = act("仕上がりを確認", out, async () => {
+    const r = await api("preview", {plan: plan.plan, decisions: dec});
+    final.replaceChildren(h("h2", {}, "仕上がり(左: 今のファイル、右: 適用後)"), diffTable(r.rows),
+      h("div", {cls: "row"}, act(opts.label || "この内容で適用", out, async () => {
+        await opts.apply(dec, r.sha);
+      }, "primary"), h("span", {cls: "sub"}, "復元点を保存してから書き込みます。")));
+    final.scrollIntoView({block: "nearest"});
+  }, "primary");
+  root.append(final, h("div", {cls: "sticky"}, out, h("div", {cls: "row"}, check)));
+  return root;
+}
+function applied(where, r, path) {
+  const out = h("div");
+  where.replaceChildren(box("okbox", `${path || r.path} に適用しました。`),
+    h("div", {cls: "row"}, undoButton(r.apply, out, () => where.replaceChildren(box("okbox", "元に戻しました。")))), out);
+}
+function undoButton(id, out, done) {
+  return act("取り消す", out, async () => {
+    try { await api("undo", {apply: id}); }
+    catch (e) {
+      if (e.code !== "edited") throw e;
+      out.replaceChildren(box("warn", e.message), act("それでも取り消す", out, async () => {
+        await api("undo", {apply: id, force: true}); done(); }),
+        h("span", {cls: "sub"}, " 今の内容も復元点に残ります。"));
+      return;
+    }
+    done();
+  });
+}
+
+/* ---- フォルダ選択 ---- */
+async function chooser(path) {
+  const out = h("div"), card = h("section", {cls: "card"}), recent = (await api("recent")).items;
+  async function open(p) {
+    const r = await api("open", {project: p});
+    state.project = r.path; state.files = r.files;
+    $("project").textContent = r.path; $("change").textContent = "変更";
+    show(current);
+  }
+  async function go(p) {
+    const r = await api("browse", {path: p});
+    const typed = h("input", {type: "text", cls: "wide", "aria-label": "フォルダの場所"});
+    typed.value = r.path;
+    const move = d => act(d.label, out, () => go(d.path));
+    card.replaceChildren(h("h2", {}, "作業するプロジェクトのフォルダ"),
+      recent.length ? h("div", {cls: "row"}, h("span", {cls: "sub"}, "最近使ったもの"), recent.map(p => act(p, out, () => open(p)))) : null,
+      h("div", {cls: "row"}, typed, act("移動", out, () => go(typed.value)),
+        act("このフォルダを使う", out, () => open(typed.value), "primary")),
+      h("div", {cls: "row"}, r.drives.map(d => move({label: d, path: d}))),
+      h("div", {cls: "dirs"}, r.parent ? move({label: "↑ 上のフォルダ", path: r.parent}) : null,
+        r.dirs.map(d => move({label: d, path: r.path.replace(/[\\/]$/, "") + r.sep + d}))), out);
+  }
+  await go(path || state.project || "");
+  $("main").replaceChildren(card);
+}
+
+/* ---- 貼り付け ---- */
+async function readText(file) {
+  const buf = await file.arrayBuffer();
+  try { return new TextDecoder("utf-8", {fatal: true}).decode(buf); }
+  catch { try { return new TextDecoder("shift_jis", {fatal: true}).decode(buf); }
+    catch { throw new Error("文字コードを判別できません(UTF-8とCP932に対応しています)。"); } }
+}
+function pasteTab() {
+  const out = h("div"), result = h("div");
+  let filename = "";
+  const text = h("textarea", {"aria-label": "コードまたはAIの回答", spellcheck: false, oninput: () => { filename = ""; name.textContent = ""; },
+    placeholder: "AIの回答文、またはコードをここに貼り付けます"});
+  const name = h("span", {cls: "sub"});
+  async function load(f) { if (!f) return; const t = await readText(f); text.value = t; filename = f.name; name.textContent = f.name; }
+  const file = h("input", {type: "file", hidden: true, onchange: () => load(file.files[0]).catch(e => out.replaceChildren(box("error", e.message)))});
+  const card = h("section", {cls: "card",
+    ondragover: e => { e.preventDefault(); card.classList.add("drop"); },
+    ondragleave: () => card.classList.remove("drop"),
+    ondrop: e => { e.preventDefault(); card.classList.remove("drop");
+      load(e.dataTransfer.files[0]).catch(x => out.replaceChildren(box("error", x.message))); }},
+    h("h2", {}, "1. コードを入れる"), text, file,
+    h("div", {cls: "row"}, act("読み込む", out, async () => {
+      const r = await api("intake", {project: state.project, text: text.value, filename});
+      result.replaceChildren(...r.blocks.map(b => blockCard(b, r.blocks.length)));
+    }, "primary"), h("button", {onclick: () => file.click()}, "ファイルを選ぶ"), name), out);
+  return [card, result];
+}
+function blockCard(b, total) {
+  const out = h("div"), area = h("div"), list = h("datalist", {id: "files" + b.index}, state.files.map(f => h("option", {value: f})));
+  const path = h("input", {type: "text", cls: "wide", list: "files" + b.index, "aria-label": "置き場所のファイル", placeholder: "例: src/main.py"});
+  path.value = b.target;
+  const mode = h("select", {"aria-label": "照合の方法"}, h("option", {value: "sections"}, "関数やクラスごとに照合"),
+    h("option", {value: "file"}, "ファイル全体を置き換え"));
+  return h("section", {cls: "card"}, h("h2", {}, `2. 置き場所を決める${total > 1 ? `(コード${b.index + 1}/${total})` : ""}`),
+    b.warning ? box("warn", b.warning) : null,
+    h("details", {}, h("summary", {}, `${b.language || "種類不明"}・${b.code.split("\n").length - 1}行を表示`), h("pre", {}, b.code)),
+    b.targets.length ? h("div", {}, h("p", {cls: "sub"}, b.target ? "候補(最も確かなものを選んであります)" : "候補を選んでください"),
+      b.targets.map(t => h("div", {cls: "row"}, h("button", {onclick: () => { path.value = t.path; }}, t.path),
+        h("span", {cls: "sub"}, `確度${Math.round(t.score * 100)}% ${t.basis}`)))) : h("p", {cls: "sub"}, "候補が見つかりません。ファイルを指定してください。"),
+    h("div", {cls: "row"}, path, list, mode, act("照合する", out, async () => {
+      area.replaceChildren();
+      const p = await api("plan", {project: state.project, path: path.value, code: b.code, mode: mode.value});
+      area.replaceChildren(h("h2", {}, "3. 差分を確かめて適用する"), planView(p, {apply: async (d, sha) =>
+        applied(area, await api("apply", {plan: p.plan, decisions: d, sha}))}));
+    }, "primary")), out, area);
+}
+
+/* ---- 履歴 ---- */
+async function historyTab() {
+  const out = h("div"), card = h("section", {cls: "card"});
+  const word = {applied: "適用済み", undone: "取り消し済み", failed: "失敗(変更なし)", writing: "中断"};
+  async function load() {
+    const r = await api("history", {project: state.project});
+    card.replaceChildren(h("h2", {}, "適用の履歴"), out, r.items.length ? h("table", {cls: "list"}, h("tbody", {}, r.items.map(x =>
+      h("tr", {}, h("td", {}, x.created.replace("T", " ")), h("td", {}, x.label, h("div", {cls: "sub"}, x.files.join("、"))),
+        h("td", {}, word[x.status]), h("td", {}, ["applied", "writing"].includes(x.status) ? undoButton(x.id, out, load) : null)))))
+      : h("p", {cls: "sub"}, "まだ適用したものはありません。"));
+  }
+  await load();
+  return [card];
+}
+
+const TABS = [["paste", "貼り付け", pasteTab], ["history", "履歴", historyTab]];
+let current = "paste";
+const views = {};
+async function show(id) {
+  if (current !== id || !views[id]) views.leave?.();
+  current = id;
+  for (const b of $("tabs").children) b.setAttribute("aria-selected", b.dataset.id === id);
+  if (!state.project) return chooser();
+  const key = id + state.project;
+  // 入力途中の内容を残すため、履歴以外は作り直さない
+  if (!views[key] || id === "history") views[key] = await TABS.find(t => t[0] === id)[2]();
+  if (current === id) $("main").replaceChildren(...views[key]);
+}
+const guard = p => Promise.resolve(p).catch(e => $("main").replaceChildren(box("error", e.message)));
+for (const [id, label] of TABS) $("tabs").append(h("button", {role: "tab", "data-id": id, onclick: () => guard(show(id))}, label));
+$("change").addEventListener("click", () => guard(chooser()));
+$("quit").addEventListener("click", async () => {
+  try { await api("quit"); } catch {}
+  document.body.replaceChildren(h("main", {}, h("p", {}, "終了しました。このタブを閉じてください。")));
+});
+guard(show("paste"));
+</script>
+</body>
+</html>
