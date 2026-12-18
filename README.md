@@ -30,8 +30,3 @@ python3 -m code_intake --help
 ```bash
 python3 -m unittest
 ```
-
-## ライセンス
-
-MIT License です。詳しくは [LICENSE](LICENSE) を見てください。
-利用者に求めるのは著作権表示を残すことだけです。無保証で提供します。
