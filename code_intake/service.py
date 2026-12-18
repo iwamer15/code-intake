@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import difflib
 import os
 import string
 import sys
@@ -10,7 +13,7 @@ import uuid
 from collections import OrderedDict
 from pathlib import Path
 
-from . import extract, planner
+from . import callers, extract, planner, verify, zipintake
 from .errors import IntakeError
 from .matching import flatten
 from .paths import SKIP_DIRS, iter_files, project_root, rel_of, safe_path
@@ -25,7 +28,13 @@ class Service:
     def __init__(self, store: Store | None = None):
         self.store = store or Store()
         self.plans: OrderedDict[str, tuple[Path, planner.Plan]] = OrderedDict()
+        self.bundles: OrderedDict[str, zipintake.Bundle] = OrderedDict()
+        self.jobs: OrderedDict[str, tuple[Path, verify.Job]] = OrderedDict()
         self.lock = threading.RLock()
+
+    def close(self):
+        for _, job in list(self.jobs.values()):
+            job.stop()
 
     # ---- プロジェクト ----
     def browse(self, path: str = "") -> dict:
@@ -155,7 +164,28 @@ class Service:
             return self.plans[pid]
 
     def preview(self, pid: str, decisions: dict) -> dict:
-        return planner.preview(self._plan(pid)[1], decisions)
+        root, p = self._plan(pid)
+        r = planner.preview(p, decisions)
+        data = planner.compose(p, decisions)
+        r.update(self._impact(root, [(p.path, p.doc.raw if p.exists else None, data)]))
+        return r
+
+    @staticmethod
+    def _impact(root: Path, changes: list[tuple[str, bytes | None, bytes]], extra: list[str] = ()) -> dict:
+        """呼び出し元と、未審査の可能性があるimport。"""
+        calls, imports = [], []
+        for path, before, after in changes:
+            if not language_for(path):
+                continue
+            try:
+                new = TextDoc.from_bytes(after)
+                old = TextDoc.from_bytes(before) if before is not None else None
+            except IntakeError:
+                continue
+            if old:
+                calls += callers.find_callers(root, path, callers.changed_symbols(old.lines, new.lines))
+            imports += [{"path": path, **x} for x in callers.unknown_imports(root, new.text, extra)]
+        return {"callers": calls[:300], "imports": imports}
 
     def change(self, pid: str, decisions: dict, preview_sha: str | None) -> tuple[Path, Change]:
         root, p = self._plan(pid)
@@ -176,3 +206,175 @@ class Service:
 
     def history(self, project: str = "") -> dict:
         return {"items": self.store.history(project_root(project) if project else None)}
+
+    # ---- ZIP ----
+    def zip_open(self, project: str, data: str) -> dict:
+        root = project_root(project)
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise IntakeError("ZIPを読み込めません。", "zip") from None
+        b = zipintake.unpack(raw, self.store.home, root)
+        with self.lock:
+            self.bundles[b.id] = b
+            while len(self.bundles) > zipintake.KEEP:
+                self.bundles.popitem(last=False)
+        maps = zipintake.suggest_mapping(b)
+        return {"zip": b.id, "count": len(b.names), "skipped": b.skipped, "mappings": maps,
+                **self.zip_classify(b.id, maps[0]["strip"], maps[0]["dest"])}
+
+    def _bundle(self, zid: str) -> zipintake.Bundle:
+        with self.lock:
+            if zid not in self.bundles or not self.bundles[zid].folder.is_dir():
+                raise IntakeError("ZIPの情報がありません。読み込み直してください。", "stale")
+            return self.bundles[zid]
+
+    def zip_classify(self, zid: str, strip: int, dest: str) -> dict:
+        b = self._bundle(zid)
+        zipintake.classify(b, strip, dest)
+        return {"strip": strip, "dest": dest, "deletes": sorted(b.deletes), "entries": [
+            {"path": e.path, "source": e.source, "status": e.status, "binary": e.binary, "note": e.note}
+            for e in b.entries.values()]}
+
+    def zip_plan(self, zid: str, path: str, mode: str) -> dict:
+        b = self._bundle(zid)
+        e = b.entries.get(path)
+        if not e:
+            raise IntakeError("ZIPの中に見つかりません。", "missing")
+        if e.binary:
+            raise IntakeError("バイナリファイルのため、差分を表示できません。", "binary")
+        p = planner.build_plan(b.root, path, TextDoc.from_bytes(b.read(e.source)).text, mode)
+        if p.base_sha != e.before_sha:
+            raise IntakeError(f"{path} が変更されています。ZIPを読み込み直してください。", "changed")
+        return self.keep(b.root, p)
+
+    def _zip_changes(self, b, items: list, deletes: list) -> list[Change]:
+        changes, problems = [], []
+        for it in items:
+            if not isinstance(it, dict) or it.get("path") not in b.entries:
+                raise IntakeError("選択が正しくありません。", "input")
+            e = b.entries[it["path"]]
+            target = safe_path(b.root, e.path)
+            if (sha256(target.read_bytes()) if target.is_file() else None) != e.before_sha:
+                raise IntakeError(f"確認した後に {e.path} が変更されています。ZIPを読み込み直してください。", "changed")
+            try:
+                if it.get("plan"):
+                    root, ch = self.change(it["plan"], it.get("decisions") or {}, None)
+                    if root != b.root or ch.path != e.path:
+                        raise IntakeError("選択が正しくありません。", "input")
+                elif e.binary:
+                    ch = Change(e.path, e.before_sha, b.read(e.source))
+                else:
+                    raw = b.read(e.source)
+                    if not raw.strip():   # 空の __init__.py など
+                        ch = Change(e.path, e.before_sha, raw)
+                    else:
+                        p = planner.build_plan(b.root, e.path, TextDoc.from_bytes(raw).text, "file")
+                        data = planner.compose(p, {})
+                        # 新規ファイルは受け取ったバイト列のまま置く
+                        ch = Change(e.path, e.before_sha, data if e.before_sha else raw)
+                changes.append(ch)
+            except IntakeError as x:
+                problems.append(f"{e.path}: {x.message}")
+        for d in deletes:
+            if d not in b.deletes:
+                raise IntakeError("削除の選択が正しくありません。", "input")
+            changes.append(Change(d, b.deletes[d], None))
+        if problems:
+            raise IntakeError("まだ適用できません。\n" + "\n".join(problems), "unresolved", problems)
+        if not changes:
+            raise IntakeError("適用するファイルを選んでください。", "nothing")
+        return changes
+
+    def zip_preview(self, zid: str, items: list, deletes: list) -> dict:
+        b = self._bundle(zid)
+        changes = self._zip_changes(b, items, deletes)
+        olds = [(c.path, safe_path(b.root, c.path).read_bytes() if c.before_sha else None, c.data)
+                for c in changes if c.data is not None]
+        key = sha256(repr([(c.path, c.before_sha, c.data and sha256(c.data)) for c in changes]).encode())
+        files = []
+        for path, old, new in olds:
+            rows = []
+            if zipintake.is_text(new) and (old is None or zipintake.is_text(old)):
+                rows = planner.diff_rows(TextDoc.from_bytes(old or b"").lines, TextDoc.from_bytes(new).lines, context=3)
+            files.append({"path": path, "rows": rows[:2000], "cut": len(rows) > 2000})
+        return {"sha": key, "files": files, "deletes": deletes,
+                **self._impact(b.root, olds, [c.path for c in changes])}
+
+    def zip_apply(self, zid: str, items: list, deletes: list, sha: str) -> dict:
+        b = self._bundle(zid)
+        changes = self._zip_changes(b, items, deletes)
+        key = sha256(repr([(c.path, c.before_sha, c.data and sha256(c.data)) for c in changes]).encode())
+        if key != sha:
+            raise IntakeError("確認した内容と選択が変わっています。もう一度確認してください。", "stale")
+        return {"apply": self.store.apply(b.root, changes, f"ZIPから{len(changes)}件を適用"),
+                "path": f"{len(changes)}件のファイル"}
+
+    # ---- 検証 ----
+    def syntax(self, project: str) -> dict:
+        return verify.syntax_report(project_root(project))
+
+    def commands(self, project: str) -> list[dict]:
+        return self.store.get(f"commands:{project_root(project)}", [])
+
+    def save_commands(self, project: str, items: list) -> dict:
+        root = project_root(project)
+        out = []
+        for x in items:
+            if not isinstance(x, dict) or not all(isinstance(x.get(k), str) and x[k].strip() for k in ("name", "command")):
+                raise IntakeError("名前とコマンドを入れてください。", "input")
+            t = x.get("timeout", 60)
+            if type(t) not in (int, float) or not 1 <= t <= verify.MAX_TIMEOUT:
+                raise IntakeError(f"制限時間は1〜{verify.MAX_TIMEOUT}秒にしてください。", "input")
+            verify.argv_of(x["command"])
+            out.append({"name": x["name"].strip(), "command": x["command"].strip(), "timeout": t})
+        if len({x["name"] for x in out}) != len(out):
+            raise IntakeError("同じ名前のコマンドがあります。", "input")
+        self.store.put(f"commands:{root}", out)
+        return {"items": out}
+
+    def command(self, root: Path, name: str) -> dict:
+        c = next((x for x in self.commands(str(root)) if x["name"] == name), None)
+        if not c:
+            raise IntakeError("登録されていないコマンドです。", "command")
+        return c
+
+    def run(self, project: str, name: str) -> dict:
+        """利用者が登録したコマンドだけを、明示の操作で実行する。"""
+        root = project_root(project)
+        c = self.command(root, name)
+        with self.lock:
+            if any(j.status == "running" and r == root for r, j in self.jobs.values()):
+                raise IntakeError("ほかの検証を実行中です。", "busy")
+            job = verify.Job(c["command"], root, c["timeout"])
+            self.jobs[job.id] = (root, job)
+            while len(self.jobs) > 20:
+                self.jobs.popitem(last=False)
+        return job.to_dict()
+
+    def _job(self, jid: str):
+        if jid not in self.jobs:
+            raise IntakeError("実行の記録がありません。", "missing")
+        return self.jobs[jid]
+
+    def job(self, jid: str) -> dict:
+        return self._job(jid)[1].to_dict()
+
+    def stop(self, jid: str) -> dict:
+        job = self._job(jid)[1]
+        job.stop()
+        return job.to_dict()
+
+    def ai_message(self, jid: str) -> dict:
+        root, job = self._job(jid)
+        d = job.to_dict()
+        changed = []
+        last = next((x for x in self.store.history(root, 1) if x["status"] == "applied"), None)
+        if last:
+            for f in self.store.files_of(last["id"])[1][:10]:
+                try:
+                    a, b = (TextDoc.from_bytes(f[k] or b"").lines for k in ("before", "after"))
+                except IntakeError:
+                    continue
+                changed.append((f["path"], "\n".join(difflib.unified_diff(a, b, "変更前", "変更後", lineterm=""))))
+        return {"text": verify.ai_message(root, d["command"], d["status"], d["log"], changed)}

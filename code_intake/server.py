@@ -17,7 +17,7 @@ from .errors import IntakeError
 from .service import Service
 
 STATIC = Path(__file__).resolve().parent / "static"
-MAX_JSON = 20_000_000
+MAX_JSON = 70_000_000  # 50MBのZIPをBase64で受け取れる大きさ
 
 ROUTES = {
     "browse": lambda s, b: s.browse(_str(b, "path", "")),
@@ -29,6 +29,18 @@ ROUTES = {
     "preview": lambda s, b: s.preview(_str(b, "plan"), _decisions(b)),
     "apply": lambda s, b: s.apply(_str(b, "plan"), _decisions(b), _str(b, "sha")),
     "undo": lambda s, b: s.undo(_int(b, "apply"), b.get("force") is True),
+    "zip_open": lambda s, b: s.zip_open(_str(b, "project"), _str(b, "data")),
+    "zip_classify": lambda s, b: s.zip_classify(_str(b, "zip"), _int(b, "strip"), _str(b, "dest")),
+    "zip_plan": lambda s, b: s.zip_plan(_str(b, "zip"), _str(b, "path"), _str(b, "mode", "sections")),
+    "zip_preview": lambda s, b: s.zip_preview(_str(b, "zip"), _list(b, "items"), _list(b, "deletes")),
+    "zip_apply": lambda s, b: s.zip_apply(_str(b, "zip"), _list(b, "items"), _list(b, "deletes"), _str(b, "sha")),
+    "syntax": lambda s, b: s.syntax(_str(b, "project")),
+    "commands": lambda s, b: {"items": s.commands(_str(b, "project"))},
+    "save_commands": lambda s, b: s.save_commands(_str(b, "project"), _list(b, "items")),
+    "run": lambda s, b: s.run(_str(b, "project"), _str(b, "name")),
+    "job": lambda s, b: s.job(_str(b, "job")),
+    "stop": lambda s, b: s.stop(_str(b, "job")),
+    "ai_message": lambda s, b: s.ai_message(_str(b, "job")),
     "history": lambda s, b: s.history(_str(b, "project", "")),
 }
 
@@ -43,6 +55,13 @@ def _str(body: dict, key: str, default: str | None = None) -> str:
 def _int(body: dict, key: str) -> int:
     v = body.get(key)
     if type(v) is not int:
+        raise IntakeError(f"入力が正しくありません({key})。", "input")
+    return v
+
+
+def _list(body: dict, key: str) -> list:
+    v = body.get(key)
+    if not isinstance(v, list):
         raise IntakeError(f"入力が正しくありません({key})。", "input")
     return v
 
@@ -165,4 +184,5 @@ def serve(service: Service, port: int = 0, open_browser: bool = True):
     except KeyboardInterrupt:
         pass
     finally:
+        service.close()
         srv.server_close()

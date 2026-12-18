@@ -169,7 +169,7 @@ function planView(plan, opts) {
   }
   const check = act("仕上がりを確認", out, async () => {
     const r = await api("preview", {plan: plan.plan, decisions: dec});
-    final.replaceChildren(h("h2", {}, "仕上がり(左: 今のファイル、右: 適用後)"), diffTable(r.rows),
+    final.replaceChildren(h("h2", {}, "仕上がり(左: 今のファイル、右: 適用後)"), diffTable(r.rows), impact(r),
       h("div", {cls: "row"}, act(opts.label || "この内容で適用", out, async () => {
         await opts.apply(dec, r.sha);
       }, "primary"), h("span", {cls: "sub"}, "復元点を保存してから書き込みます。")));
@@ -177,6 +177,16 @@ function planView(plan, opts) {
   }, "primary");
   root.append(final, h("div", {cls: "sticky"}, out, h("div", {cls: "row"}, check)));
   return root;
+}
+function impact(r) {
+  const out = h("div");
+  if (r.imports.length) out.append(box("warn", "標準ライブラリにも既存のコードにもないimportがあります。未審査の可能性があるため、使えるか確かめてください。\n"
+    + r.imports.map(i => `・${i.name}(${i.path} ${i.line}行目)`).join("\n")));
+  if (r.callers.length) out.append(h("details", {open: r.callers.length <= 10}, h("summary", {}, `変更した関数の呼び出し元(${r.callers.length}件)`),
+    h("table", {cls: "list"}, h("tbody", {}, r.callers.map(c => h("tr", {}, h("td", {}, c.symbol, h("div", {cls: "sub"}, c.change)),
+      h("td", {}, `${c.path}:${c.line}`, h("div", {cls: "sub"}, c.scope)), h("td", {}, h("code", {}, c.text)),
+      h("td", {cls: "sub"}, `${c.how}・${c.sure}`)))))));
+  return out;
 }
 function applied(where, r, path) {
   const out = h("div");
@@ -270,6 +280,117 @@ function blockCard(b, total) {
     }, "primary")), out, area);
 }
 
+/* ---- ZIP ---- */
+function zipTab() {
+  const out = h("div"), result = h("div");
+  async function load(f) {
+    if (!f) return;
+    if (f.size > 50e6) throw new Error("ZIPが大きすぎます(上限50MB)。");
+    const url = await new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ng; r.readAsDataURL(f); });
+    const z = await api("zip_open", {project: state.project, data: url.slice(url.indexOf(",") + 1)});
+    result.replaceChildren(zipCard(z, f.name));
+  }
+  const run = f => { out.replaceChildren(); result.replaceChildren(); load(f).catch(e => out.replaceChildren(box("error", e.message))); file.value = ""; };
+  const file = h("input", {type: "file", accept: ".zip", hidden: true, onchange: () => run(file.files[0])});
+  const card = h("section", {cls: "card", ondragover: e => { e.preventDefault(); card.classList.add("drop"); },
+    ondragleave: () => card.classList.remove("drop"),
+    ondrop: e => { e.preventDefault(); card.classList.remove("drop"); run(e.dataTransfer.files[0]); }},
+    h("h2", {}, "1. ZIPを入れる"), h("p", {cls: "sub"}, "ここへドラッグするか、ファイルを選びます。中身を検査し、隔離したフォルダに展開します。実行はしません。"),
+    file, h("button", {cls: "primary", onclick: () => file.click()}, "ZIPを選ぶ"), out);
+  return [card, result];
+}
+function zipCard(z, name) {
+  const out = h("div"), body = h("div"), final = h("div");
+  const map = h("select", {"aria-label": "置き方", onchange: async () => {
+    const m = z.mappings[map.value]; out.replaceChildren(); final.replaceChildren();
+    try { draw(await api("zip_classify", {zip: z.zip, strip: m.strip, dest: m.dest})); }
+    catch (e) { body.replaceChildren(); out.replaceChildren(box("error", e.message)); }
+  }}, z.mappings.map((m, i) => h("option", {value: String(i)}, m.label)));
+  let picks = {}, removes = new Set();
+  function draw(r) {
+    picks = {}; removes = new Set();
+    const group = (title, list, row) => list.length ? h("details", {open: list.length <= 30 && title !== "同一"},
+      h("summary", {}, `${title}(${list.length}件)`), h("table", {cls: "list"}, h("tbody", {}, list.map(row)))) : null;
+    const file = e => {
+      const review = h("div"), err = h("div"), p = picks[e.path] = {path: e.path, on: true};
+      const c = h("input", {type: "checkbox", checked: true, onchange: () => { p.on = c.checked; final.replaceChildren(); }});
+      const open = mode => act(mode === "file" ? "全体の差分" : "関数ごとに選ぶ", err, async () => {
+        const plan = await api("zip_plan", {zip: z.zip, path: e.path, mode});
+        final.replaceChildren();
+        review.replaceChildren(planView(plan, {label: "この選択を使う", apply: async dec => {
+          p.plan = plan.plan; p.decisions = JSON.parse(JSON.stringify(dec)); c.checked = p.on = true; final.replaceChildren();
+          review.replaceChildren(box("okbox", "選択を記録しました。最後にまとめて適用します。")); }}));
+      });
+      return h("tr", {}, h("td", {}, h("label", {}, c, " ", e.path), e.binary ? h("span", {cls: "sub"}, " バイナリ") : null,
+        e.binary ? null : h("div", {cls: "row"}, open("file"), e.status === "changed" && e.path.endsWith(".py") ? open("sections") : null), err, review));
+    };
+    const by = s => r.entries.filter(e => e.status === s);
+    body.replaceChildren(...[group("変更", by("changed"), file), group("新規", by("new"), file),
+      group("同一", by("same"), e => h("tr", {}, h("td", {}, e.path, h("div", {cls: "sub"}, e.note)))),
+      r.deletes.length ? h("details", {}, h("summary", {}, `削除候補(${r.deletes.length}件) — 選ばなければ何もしません`),
+        h("p", {cls: "sub"}, "ZIPに入っていない既存のファイルです。"),
+        h("table", {cls: "list"}, h("tbody", {}, r.deletes.map(p => h("tr", {}, h("td", {}, h("label", {},
+          h("input", {type: "checkbox", onchange: ev => { ev.target.checked ? removes.add(p) : removes.delete(p); final.replaceChildren(); }}), " 削除する: ", p))))))) : null].filter(Boolean));
+  }
+  draw(z);
+  return h("section", {cls: "card"}, h("h2", {}, "2. 置き方を確かめて選ぶ"), h("p", {cls: "sub"}, `${name}: ${z.count}件`
+    + (z.skipped.length ? `(取り込まないもの: ${z.skipped.slice(0, 5).join("、")}${z.skipped.length > 5 ? `ほか${z.skipped.length - 5}件` : ""})` : "")),
+    h("div", {cls: "row"}, map), body, final, out, h("div", {cls: "row"}, act("仕上がりを確認", out, async () => {
+      const items = Object.values(picks).filter(p => p.on).map(({path, plan, decisions}) => ({path, plan, decisions}));
+      const deletes = [...removes];
+      const r = await api("zip_preview", {zip: z.zip, items, deletes});
+      final.replaceChildren(h("h2", {}, "3. 仕上がりを確かめて適用する"),
+        ...r.files.map(f => h("details", {open: r.files.length <= 3}, h("summary", {}, f.path), f.rows.length ? diffTable(f.rows) : h("p", {cls: "sub"}, "表示できる差分はありません。"),
+          f.cut ? h("p", {cls: "sub"}, "長いため、途中までを表示しています。") : null)),
+        ...(deletes.length ? [box("warn", "削除するファイル:\n" + deletes.join("\n"))] : []), impact(r),
+        h("div", {cls: "row"}, act("まとめて適用", out, async () => applied(final,
+          await api("zip_apply", {zip: z.zip, items, deletes, sha: r.sha})), "primary"), h("span", {cls: "sub"}, "1回の操作でまとめて取り消せます。")));
+    }, "primary")));
+}
+
+/* ---- 検証 ---- */
+async function verifyTab() {
+  const out = h("div"), syn = h("div"), runArea = h("div"), list = h("div");
+  let items = (await api("commands", {project: state.project})).items;
+  const save = async next => { items = (await api("save_commands", {project: state.project, items: next})).items; draw(); };
+  const name = h("input", {type: "text", placeholder: "名前(例: テスト)", "aria-label": "名前"});
+  const cmd = h("input", {type: "text", cls: "wide", placeholder: "例: {python} -m unittest", "aria-label": "コマンド"});
+  const limit = h("input", {type: "number", min: "1", max: "3600", value: "60", "aria-label": "制限時間(秒)"});
+  function draw() {
+    list.replaceChildren(items.length ? h("table", {cls: "list"}, h("tbody", {}, items.map(c => h("tr", {}, h("td", {}, c.name),
+      h("td", {}, h("code", {}, c.command)), h("td", {cls: "sub"}, `${c.timeout}秒まで`),
+      h("td", {}, h("div", {cls: "row"}, act("実行", out, () => run(c.name), "primary"), act("登録を消す", out, () => save(items.filter(x => x !== c)))))))))
+      : h("p", {cls: "sub"}, "まだ登録がありません。"));
+  }
+  const word = {running: "実行中", ok: "成功", failed: "失敗", timeout: "時間切れで停止", stopped: "中止"};
+  async function run(n) {
+    let j = await api("run", {project: state.project, name: n});
+    const log = h("pre", {tabIndex: 0}), head = h("p"), err = h("div"), msg = h("div");
+    const stop = act("中止", err, async () => { await api("stop", {job: j.job}); });
+    runArea.replaceChildren(head, stop, err, log, msg);
+    const paint = () => { head.textContent = `${n}: ${word[j.status]}(${j.seconds}秒${j.code === null ? "" : `、終了コード${j.code}`})`;
+      log.textContent = j.log || "(出力なし)"; };
+    paint();
+    while (j.status === "running") { await new Promise(r => setTimeout(r, 400)); j = await api("job", {job: j.job}); paint(); log.scrollTop = log.scrollHeight; }
+    stop.hidden = true;
+    if (j.status !== "ok") msg.replaceChildren(act("AIに渡す文面を作る", err, async () => {
+      const area = h("textarea", {"aria-label": "AIに渡す文面"}); area.value = (await api("ai_message", {job: j.job})).text;
+      msg.replaceChildren(box("warn", "社外のAIに渡す前に、社内の情報が含まれていないか確かめてください。"), area,
+        h("button", {onclick: async e => { try { await navigator.clipboard.writeText(area.value); e.target.textContent = "コピーしました"; } catch { area.select(); } }}, "コピー"));
+    }));
+  }
+  draw();
+  return [h("section", {cls: "card"}, h("h2", {}, "構文チェック"), h("p", {cls: "sub"}, "すべてのPythonファイルを調べます。コードは実行しません。"),
+      act("調べる", syn, async () => {
+        const r = await api("syntax", {project: state.project});
+        syn.replaceChildren(r.errors.length ? box("error", r.errors.map(e => `${e.path} ${e.line}行目: ${e.message}`).join("\n"))
+          : box("okbox", `${r.count}件のファイルに構文エラーはありません。`));
+      }, "primary"), syn),
+    h("section", {cls: "card"}, h("h2", {}, "テストの実行"), h("p", {cls: "sub"}, "登録したコマンドだけを、「実行」を押したときに動かします。{python} は、このツールを動かしているPythonに置き換わります。"),
+      list, h("div", {cls: "row"}, name, cmd, limit, h("span", {cls: "sub"}, "秒まで"), act("登録", out, async () => {
+        await save([...items, {name: name.value, command: cmd.value, timeout: +limit.value}]); name.value = cmd.value = ""; })), out, runArea)];
+}
+
 /* ---- 履歴 ---- */
 async function historyTab() {
   const out = h("div"), card = h("section", {cls: "card"});
@@ -285,7 +406,7 @@ async function historyTab() {
   return [card];
 }
 
-const TABS = [["paste", "貼り付け", pasteTab], ["history", "履歴", historyTab]];
+const TABS = [["paste", "貼り付け", pasteTab], ["zip", "ZIP", zipTab], ["verify", "検証", verifyTab], ["history", "履歴", historyTab]];
 let current = "paste";
 const views = {};
 async function show(id) {
