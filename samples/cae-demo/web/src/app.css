@@ -1,0 +1,9 @@
+.page {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+/* 許容値を超えた行 */
+.ng {
+  color: #a51d1d;
+}

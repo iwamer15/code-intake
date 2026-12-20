@@ -13,6 +13,8 @@ _RESERVED = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0
 _BAD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 SKIP_DIRS = {".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "env", "node_modules",
              ".mypy_cache", ".pytest_cache", ".tox", ".idea", ".vscode", "site-packages"}
+# 外部の部品や、ビルドでできたもの。流れを読むときだけ飛ばす
+BUILT_DIRS = {"vendor", "third_party", "thirdparty", "external", "dist", "build", "out", "target", "bin", "obj", "x64", "coverage", ".next"}
 
 
 def name_problem(rel: str) -> str | None:

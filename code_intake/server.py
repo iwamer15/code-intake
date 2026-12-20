@@ -16,16 +16,29 @@ from urllib.parse import parse_qs, urlsplit
 from .errors import IntakeError
 from .service import Service
 
+SCRIPTS = ("core", "review", "flow", "ask", "apply", "tools", "main")
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_JSON = 70_000_000  # 50MBのZIPをBase64で受け取れる大きさ
 
 ROUTES = {
     "browse": lambda s, b: s.browse(_str(b, "path", "")),
     "recent": lambda s, b: {"items": s.recent()},
+    "sample": lambda s, b: s.sample(),
     "open": lambda s, b: s.open_project(_str(b, "project")),
     "intake": lambda s, b: s.intake(_str(b, "project"), _str(b, "text"), _str(b, "filename", "")),
     "plan": lambda s, b: s.plan(_str(b, "project"), _str(b, "path"), _str(b, "code"),
-                                _str(b, "mode", "sections")),
+                                _str(b, "mode", "sections"), _str(b, "language", "")),
+    "plan_many": lambda s, b: s.plan_many(_str(b, "project"), _list(b, "parts")),
+    "preview_many": lambda s, b: s.preview_many(_items(b)),
+    "apply_many": lambda s, b: s.apply_many(_items(b), _str(b, "sha")),
+    "flow": lambda s, b: s.flow(_str(b, "project")),
+    "flow_story": lambda s, b: s.flow_story(_str(b, "project"), _str(b, "entry")),
+    "flow_detail": lambda s, b: s.flow_detail(_str(b, "project"), _str(b, "id")),
+    "ask_info": lambda s, b: s.ask_info(_str(b, "project")),
+    "ask_outline": lambda s, b: s.ask_outline(_str(b, "project"), _str(b, "path")),
+    "ask_build": lambda s, b: s.ask_build(_str(b, "project"), _str(b, "kind"), _str(b, "task"), _str(b, "notes", ""),
+                                          _list(b, "files"), _int(b, "limit")),
+    "suggest_commands": lambda s, b: s.suggest_commands(_str(b, "project")),
     "preview": lambda s, b: s.preview(_str(b, "plan"), _decisions(b)),
     "apply": lambda s, b: s.apply(_str(b, "plan"), _decisions(b), _str(b, "sha")),
     "undo": lambda s, b: s.undo(_int(b, "apply"), b.get("force") is True),
@@ -37,7 +50,12 @@ ROUTES = {
     "syntax": lambda s, b: s.syntax(_str(b, "project")),
     "commands": lambda s, b: {"items": s.commands(_str(b, "project"))},
     "save_commands": lambda s, b: s.save_commands(_str(b, "project"), _list(b, "items")),
-    "run": lambda s, b: s.run(_str(b, "project"), _str(b, "name")),
+    "run": lambda s, b: s.run(_str(b, "project"), _str(b, "name"), b.get("trace") is True,
+                              [x for x in b.get("before") or [] if isinstance(x, str)] if isinstance(b.get("before"), list) else [],
+                              b.get("native") is True),
+    "trace_plan": lambda s, b: s.trace_plan(_str(b, "project"), _str(b, "name")),
+    "flow_run": lambda s, b: s.flow_run(_str(b, "project")),
+    "forget_run": lambda s, b: s.forget_run(_str(b, "project")),
     "job": lambda s, b: s.job(_str(b, "job")),
     "stop": lambda s, b: s.stop(_str(b, "job")),
     "ai_message": lambda s, b: s.ai_message(_str(b, "job")),
@@ -54,6 +72,13 @@ ROUTES = {
     "agent_stop": lambda s, b: s.agent_stop(_str(b, "agent")),
     "history": lambda s, b: s.history(_str(b, "project", "")),
 }
+
+
+def page() -> str:
+    """CSSとJavaScriptを1枚のHTMLにまとめる。外部からは何も読み込まない。"""
+    css = (STATIC / "app.css").read_text("utf-8")
+    js = "\n".join((STATIC / f"{x}.js").read_text("utf-8") for x in SCRIPTS)
+    return (STATIC / "index.html").read_text("utf-8").replace("/*__CSS__*/", css).replace("/*__JS__*/", js)
 
 
 def _str(body: dict, key: str, default: str | None = None) -> str:
@@ -83,6 +108,15 @@ def _decisions(body: dict) -> dict:
                                           for v in d.values()):
         raise IntakeError("入力が正しくありません(decisions)。", "input")
     return d
+
+
+def _items(body: dict) -> list:
+    items = _list(body, "items")
+    for x in items:
+        if not isinstance(x, dict):
+            raise IntakeError("入力が正しくありません(items)。", "input")
+        _decisions(x)
+    return items
 
 
 class Server(ThreadingHTTPServer):
@@ -141,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path != "/":
             return self._send(404, b"not found", "text/plain")
         nonce = secrets.token_urlsafe(16)
-        html = (STATIC / "index.html").read_text("utf-8").replace("__NONCE__", nonce)
+        html = page().replace("__NONCE__", nonce)
         csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self._send(200, html.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": csp})

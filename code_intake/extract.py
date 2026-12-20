@@ -5,14 +5,13 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
-from .sections import try_parse
+from .languages import by_name, guess, language_for
+from .sections import path_comment, try_parse
 from .textio import split_text
 
 _FENCE = re.compile(r"^([ \t]*(?:>[ \t]?)*[ \t]*)(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$")
 _PATH = re.compile(r"(?<![\w/\\.:-])((?:[\w.\-]+[/\\])*[\w\-][\w.\-]*\.[A-Za-z][A-Za-z0-9]{0,5})(?![\w/\\])")
-_PY = {"python", "py", "python3", "py3"}
-_EXT = {"py": "python", "pyw": "python", "js": "javascript", "ts": "typescript", "sh": "bash",
-        "html": "html", "css": "css", "json": "json", "bat": "bat", "sql": "sql"}
+_OTHER = {"sh": "bash"}
 
 
 @dataclass
@@ -37,10 +36,8 @@ def _hint(info: str, before: list[str], code: list[str]) -> str:
     if m:
         return m.group(1)
     for line in code[:2]:
-        m = re.match(r"^\s*(?:#|//|--|<!--)\s*(?:file(?:name)?\s*[:=]\s*|ファイル\S*\s*[:：]\s*)?(\S+)\s*(?:-->)?\s*$",
-                     line, re.I)
-        if m and _PATH.fullmatch(m.group(1)):
-            return m.group(1)
+        if path_comment(line):
+            return path_comment(line)
     # 直前の見出しや太字に書かれたファイル名
     for line in reversed(before[-3:]):
         if line.strip():
@@ -51,14 +48,41 @@ def _hint(info: str, before: list[str], code: list[str]) -> str:
 
 def _language(info: str, hint: str, code: str) -> str:
     word = re.split(r"[\s:{]", info.strip(), maxsplit=1)[0].lower()
-    if word in _PY:
-        return "python"
-    if word and "." not in word:
+    if by_name(word):
+        # 「javascript」と書かれていても、ファイル名が .tsx などならそちらが確か
+        lang = language_for(hint) if hint else None
+        return (lang if lang and lang.family == by_name(word).family else by_name(word)).name
+    if word and "." not in word and word not in ("text", "plaintext", "txt", "code"):
         return word
+    if language_for(hint):
+        return language_for(hint).name
     ext = hint.rsplit(".", 1)[-1].lower() if "." in hint else ""
     if ext:
-        return _EXT.get(ext, ext)
-    return "python" if code.strip() and try_parse(code)[0] is not None else ""
+        return _OTHER.get(ext, ext)
+    lang = guess(code)
+    return lang.name if lang else ""
+
+
+def _loose(lines: list[str]) -> list[Block]:
+    """囲みの記号が失われた貼り付け。1行目に場所を書いたコメントを手がかりに分ける。"""
+    starts = [i for i, x in enumerate(lines) if path_comment(x) and language_for(path_comment(x))]
+    if not starts:
+        return []
+    out = []
+    for k, a in enumerate(starts):
+        b = starts[k + 1] if k + 1 < len(starts) else len(lines)
+        cut = b
+        for i in range(a + 1, b):      # 空行のあとの、字下げのない日本語の文は説明とみなす
+            x = lines[i]
+            if not lines[i - 1].strip() and re.match(r"[^\s#/*<\"'`]", x) and re.search(r"[ぁ-ん]", x) and not re.search(r"[={};]|\w\(", x):
+                cut = i
+                break
+        while cut > a and not lines[cut - 1].strip():
+            cut -= 1
+        hint = path_comment(lines[a])
+        code = "\n".join(lines[a:cut]) + "\n"
+        out.append(Block(len(out), _language("", hint, code), code, hint, "コードの囲みがない貼り付けです。範囲が正しいか確かめてください。"))
+    return out
 
 
 def extract_blocks(text: str, filename: str = "") -> list[Block]:
@@ -104,9 +128,12 @@ def extract_blocks(text: str, filename: str = "") -> list[Block]:
         warning = "" if closed else "コードブロックが閉じられていません。回答が途中で切れている可能性があります。"
         lang = _language(info, hint, code)
         if lang in ("diff", "patch"):
-            warning = "差分形式は扱えません。変更後のコードをAIに出し直してもらってください。"
+            warning = "差分形式は扱えません。「変更後の関数を省略せずに全部書いて」とAIに頼み直してください。"
         blocks.append(Block(len(blocks), lang, code, hint, warning))
         outside = []
+    if not blocks:
+        blocks = _loose(lines)
     if not blocks and whole.strip():
-        blocks.append(Block(0, "python", whole, ""))
+        hint = _hint("", [], lines)
+        blocks.append(Block(0, _language("", hint, whole), whole, hint))
     return blocks

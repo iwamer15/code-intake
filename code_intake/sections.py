@@ -9,7 +9,7 @@ import tokenize
 import warnings
 from dataclasses import dataclass, field
 
-from .omission import is_ellipsis, is_marker
+from .omission import find_python, is_ellipsis, is_marker
 
 WRAP = "if True:\n"
 
@@ -31,6 +31,15 @@ class Section:
     header_end: int = 0  # クラスを分解できるときの見出しの終わり。0なら分解不可
     imports: tuple = ()  # (module, name, asname)。import x は module が None
     placeholder: str = ""  # pass または ...
+    body_end: int = 0    # クラスを分解できるとき、メンバーを足せる範囲の終わり
+    title: str = ""      # 種類の呼び名(構造体、implなど)。空なら種類ごとの既定
+    ns: str = ""         # 名前空間
+    access: str = ""     # C++の public / private
+    cond: str = ""       # 囲んでいる条件付きコンパイル
+    member: bool = False  # クラスの外に単独で書かれた、メンバーと思われるもの
+    props: tuple = ()    # CSSのプロパティ名
+    zone: str = ""       # HTMLの中のscript / style
+    body: tuple = ()     # 本体のかっこの位置(マスク上)
 
     @property
     def key(self) -> str:
@@ -120,11 +129,50 @@ def _target_names(node) -> list[str]:
     return names
 
 
+_PATH_COMMENT = re.compile(r"^\s*(?:#|//|/\*|--|<!--)\s*(?:file(?:name)?\s*[:=]\s*|ファイル\S*?\s*[:：]\s*)?"
+                           r"((?:[\w.\-]+[/\\])*[\w\-][\w.\-]*\.[A-Za-z][A-Za-z0-9]{0,5})\s*(?:-->|\*/)?\s*$", re.I)
+
+
+def path_comment(line: str) -> str:
+    """「# src/app.py」のような、置き場所だけを書いたコメントならそのパス。"""
+    m = _PATH_COMMENT.match(line)
+    return m.group(1) if m else ""
+
+
 class PythonLanguage:
     """言語ごとの解析。ほかの言語を足すときは同じメソッドを持つものを用意する。"""
 
     name = "python"
+    family = "python"
+    label = "Python"
     suffixes = (".py", ".pyw")
+    gap = 2              # 関数の間の空行
+    overloads = False
+
+    def check(self, text: str):
+        return check_syntax(text)
+
+    def reindent(self, lines, new):
+        return reindent(lines, new)
+
+    def omissions(self, lines):
+        tree, off, _ = try_parse("\n".join(lines) + "\n")
+        return find_python(lines, tree, off)
+
+    def region(self, lines, secs, zone=""):
+        """(先頭に足す位置, 末尾に足す位置, 字下げ)。"""
+        if secs and secs[0].kind == "docstring":
+            return secs[0].end, len(lines), ""
+        i = 0
+        while i < min(2, len(lines)) and lines[i].startswith("#") and (
+                lines[i].startswith("#!") or "coding" in lines[i]):
+            i += 1
+        return i, len(lines), ""
+
+    def render_imports(self, names, lines):
+        mod = names[0][0]
+        body = ", ".join(n + (f" as {a}" if a else "") for _, n, a in names)
+        return [f"from {mod} import {body}" if mod is not None else f"import {body}"]
 
     def split(self, lines: list[str], incoming: bool = False):
         """(セクション一覧, 構文木, エラー) を返す。"""
@@ -169,7 +217,7 @@ class PythonLanguage:
                     break
                 if start <= 2 and (line.startswith("#!") or re.search(r"coding[:=]", line)):
                     break
-                if incoming and is_marker(line):
+                if incoming and (is_marker(line) or (start == 1 and path_comment(line))):
                     break
                 start -= 1
             out.append(self._make(group, lines, off, parent, start, core, end, incoming, i == 0))
@@ -202,7 +250,7 @@ class PythonLanguage:
             header = self._header_end(lines, node.lineno - 1 - off, line0)
             if header and header <= line0:
                 s.children = self._walk(node.body, lines, off, pre + node.name, header, end, incoming)
-                s.header_end = header
+                s.header_end, s.body_end = header, end
             return s
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = import_names(node)
@@ -239,14 +287,6 @@ class PythonLanguage:
         except (tokenize.TokenError, SyntaxError):
             pass
         return 0
-
-
-LANGUAGES = [PythonLanguage()]
-
-
-def language_for(path: str):
-    """対応する解析器。なければ None(ファイル単位の差分で扱う)。"""
-    return next((x for x in LANGUAGES if path.lower().endswith(x.suffixes)), None)
 
 
 def reindent(lines: list[str], new: str) -> list[str]:
