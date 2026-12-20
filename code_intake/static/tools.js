@@ -142,6 +142,7 @@ async function historyTab() {
 
 
 /* ---- 確かめる ---- */
+const verifyTrace = {on: true};
 async function verifyTab() {
   const out = h("div"), syn = h("div"), runArea = h("div"), list = h("div"), offer = h("div");
   let items = (await api("commands", {project: state.project})).items;
@@ -159,20 +160,27 @@ async function verifyTab() {
     offer.replaceChildren(more.length ? h("table", {cls: "list"}, h("tbody", {}, more.map(c => h("tr", {}, h("td", {}, c.name, h("div", {cls: "sub"}, `${c.lang}・${c.why}`)), h("td", {}, h("code", {cls: "mono"}, c.command)),
       h("td", {}, act("登録する", out, () => save([...items, {name: c.name, command: c.command, timeout: c.timeout}]))))))) : h("p", {cls: "sub"}, "ほかの候補はありません。"));
   }
+  const record = h("input", {type: "checkbox", checked: verifyTrace.on, onchange: () => { verifyTrace.on = record.checked; }});
   const word = {running: "実行中", ok: "成功", failed: "失敗", timeout: "時間切れで停止", stopped: "中止"};
   async function run(n) {
-    let j = await api("run", {project: state.project, name: n});
-    const log = h("pre", {tabIndex: 0}), head = h("div"), err = h("div"), msg = h("div");
+    let j = await api("run", {project: state.project, name: n, trace: record.checked});
+    const log = h("pre", {tabIndex: 0}), head = h("div"), err = h("div"), msg = h("div"), now = h("div");
     const stop = act("中止", err, async () => { await api("stop", {job: j.job}); });
-    runArea.replaceChildren(h("section", {cls: "card"}, head, stop, err, log, msg));
+    runArea.replaceChildren(h("section", {cls: "card"}, head, now, stop, err, log, msg));
     runArea.scrollIntoView({block: "nearest"});
     const paint = () => { head.replaceChildren(h("div", {cls: j.status === "ok" ? "okbox" : j.status === "running" ? "note" : "error"}, `${n}: ${word[j.status]}(${j.seconds}秒${j.code === null ? "" : `、終了コード${j.code}`})`));
-      log.textContent = j.log || "(出力なし)"; };
+      log.textContent = j.log || "(出力なし)";
+      // いま動いている処理を、外側から順に
+      now.replaceChildren(j.status === "running" && j.now && j.now.length ? h("div", {cls: "note"}, "いま動いている処理: ",
+        j.now.map((x, i) => [i ? " → " : "", h("b", {}, title(x))])) : ""); };
     paint();
     while (j.status === "running") { await new Promise(r => setTimeout(r, 400)); j = await api("job", {job: j.job}); paint(); log.scrollTop = log.scrollHeight; }
     stop.hidden = true;
     changedProject();
-    if (j.status !== "ok") msg.replaceChildren(act("Copilotに直してもらう文を作る", err, async () => {
+    if (j.traced) msg.append(h("div", {cls: "row"}, h("button", {cls: j.status === "ok" ? "primary" : "", onclick: () => go("flow")}, "流れの画面で、実際に動いた処理を見る"),
+      h("span", {cls: "sub"}, "どの処理が何回動き、どこで止まったかを、流れに重ねて表示します。")));
+    else if (record.checked) msg.append(h("p", {cls: "sub"}, "このコマンドは、どの処理が動いたかを記録できない種類です(記録できるのは、Pythonのファイルやモジュールと、Node.jsのファイル)。出力だけを表示しました。"));
+    if (j.status !== "ok") msg.prepend(act("Copilotに直してもらう文を作る", err, async () => {
       const area = h("textarea", {"aria-label": "AIに渡す文面"}); area.value = (await api("ai_message", {job: j.job})).text;
       msg.replaceChildren(box("warn", "エラーの内容と、関係するコードを含みます。社外に出してよいかを確かめてから貼ってください。"), area,
         h("div", {cls: "row"}, h("button", {cls: "primary", onclick: () => copy(area.value, area)}, "コピー"), h("button", {onclick: () => go("apply")}, "回答を受け取ったら「反映する」へ")));
@@ -186,6 +194,7 @@ async function verifyTab() {
           : box("okbox", `${r.count}個のファイルに問題は見つかりませんでした。`));
       }, "primary"), syn),
     h("section", {cls: "card"}, h("h2", {}, "動かして確かめる"), h("p", {cls: "sub"}, "登録したコマンドだけを、「実行」を押したときに動かします。計算結果が正しいかは、答えの分かっているケースで確かめてください。"),
+      h("label", {cls: "row"}, record, h("span", {}, "どの処理が動いたかも記録する ", h("span", {cls: "sub"}, "(Python と Node.js のプログラム。記録のぶん、少し遅くなることがあります)"))),
       list, out, h("h3", {css: {"margin-top": "16px"}}, "このプロジェクトで使えそうなもの"), offer,
       h("details", {css: {"margin-top": "10px"}}, h("summary", {}, "自分でコマンドを書く"), h("p", {cls: "sub"}, "{python} は、このツールを動かしているPythonに置き換わります。"),
         h("div", {cls: "row"}, name, cmd, limit, h("span", {cls: "sub"}, "秒まで"), act("登録する", out, async () => {

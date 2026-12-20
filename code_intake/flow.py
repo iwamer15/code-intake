@@ -502,6 +502,50 @@ class Project:
         return {"files": files, "edges": self.edges, "entries": entries, "external": self.external, "io": self.io, "cut": self.cut,
                 "commands": launch.commands(self.root)}
 
+    def overlay(self, snap: dict) -> dict:
+        """実行の記録を、処理(fid)に対応づける。{fid: {calls, ms, self, error}}"""
+        by_path: dict[str, list] = {}
+        for fid, (u, f) in self.funcs.items():
+            by_path.setdefault(u.path, []).append((fid, f))
+        out: dict[str, dict] = {}
+        lost = 0
+
+        def inner(path, line):
+            hit = [(fid, f) for fid, f in by_path.get(path, []) if f.start <= line <= f.end and f.key != TOP]
+            return min(hit, key=lambda x: x[1].end - x[1].start)[0] if hit else ""
+
+        def add(fid, calls, ms, own):
+            r = out.setdefault(fid, {"calls": 0, "ms": 0.0, "self": 0.0})
+            r["calls"] += calls
+            r["ms"] = max(r["ms"], ms)            # 同じ処理に対応した記録は、長い方を使う
+            r["self"] += own
+        for row in snap.get("fn", []):
+            if not (isinstance(row, list) and len(row) >= 6 and isinstance(row[0], str) and isinstance(row[1], int)):
+                continue
+            path, line, name, calls, ms, own = row[:6]
+            fid = ""
+            if name == "<module>":
+                fid = f"{path}#{TOP}" if f"{path}#{TOP}" in self.funcs else ""
+                if snap.get("main") == path and f"{path}#__main__" in self.funcs:
+                    add(f"{path}#__main__", 1, ms, 0)
+            elif name in ("(anonymous)", "<lambda>"):
+                fid = inner(path, line)
+            elif not name.startswith("<"):
+                same = [(fid, f) for fid, f in by_path.get(path, []) if f.name.split(".")[-1] == name and f.start - 15 <= line <= f.end]
+                fid = min(same, key=lambda x: abs(x[1].start - line))[0] if same else ""
+            if fid:
+                add(fid, calls or (1 if ms else 0), ms, own)
+            elif not name.startswith("<") and not (path in self.units and name in self.units[path].classes):
+                lost += 1
+        exc = snap.get("exc") if isinstance(snap.get("exc"), dict) else None
+        at = ""
+        if exc and isinstance(exc.get("where"), list) and len(exc["where"]) == 2:
+            at = inner(*exc["where"]) or (f"{exc['where'][0]}#{TOP}" if f"{exc['where'][0]}#{TOP}" in self.funcs else "")
+            if at:
+                out.setdefault(at, {"calls": 1, "ms": 0.0, "self": 0.0})["error"] = f"{exc.get('type', '')}: {exc.get('msg', '')}"
+                out[at]["line"] = exc["where"][1]
+        return {"funcs": out, "lost": lost, "error_at": at, "counted": snap.get("how") == "count"}
+
     def detail(self, fid: str) -> dict:
         if fid not in self.funcs:
             raise IntakeError("この処理は見つかりません。読み込み直してください。", "missing")

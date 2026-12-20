@@ -1,12 +1,12 @@
 /* ---- 流れを見る ---- */
 async function flowTab(focus) {
   const root = h("div", {cls: "panes three"}, busy("プログラムを読んでいます。ファイルが多いと、初回だけ少し時間がかかります…"));
-  const view = {mode: "story", entry: "", id: "", code: false, left: "entry", data: null, story: null};
+  const view = {mode: "story", entry: "", id: "", code: false, left: "entry", data: null, story: null, run: null, show: true};
   const left = h("section", {cls: "pane", "aria-label": "始まりの一覧"}), mid = h("section", {cls: "pane", "aria-label": "処理の順番"}),
     right = h("section", {cls: "pane", "aria-label": "処理の中身"});
 
   async function load() {
-    view.data = await api("flow", {project: state.project});
+    [view.data, view.run] = await Promise.all([api("flow", {project: state.project}), api("flow_run", {project: state.project}).then(r => r.run)]);
     root.replaceChildren(left, mid, right);
     const d = view.data;
     drawLeft();
@@ -64,7 +64,7 @@ async function flowTab(focus) {
     const s = view.story, body = h("div", {cls: "body"});
     const sw = seg([["story", "順番で見る"], ["map", "図で見る"]], view.mode, v => { view.mode = v; if (v !== "map") root.classList.remove("wide"); fill(); });
     function fill() {
-      body.replaceChildren(stages(s), prep(s), s.rows.length ? view.mode === "map" ? mapView(s) : storyList(s) : h("p", {cls: "sub"}, "この始まりから動く処理は見つかりません。"),
+      body.replaceChildren(runBar(), stages(s), prep(s), s.rows.length ? view.mode === "map" ? mapView(s) : storyList(s) : h("p", {cls: "sub"}, "この始まりから動く処理は見つかりません。"),
         s.cut ? box("note", "長いため、最初の150個までを示しています。") : "");
       markOn();
       const map = body.querySelector(".map"), root0 = map && map.querySelector(`[data-id="${CSS.escape(s.rows[0].id)}"]`);
@@ -98,14 +98,40 @@ async function flowTab(focus) {
   function prep(s) {
     if (!s.prep.length) return "";
     return h("details", {css: {"margin-bottom": "12px"}}, h("summary", {cls: "sub"}, `先に、${s.prep.length}個のファイルを読み込んで準備する(値の用意など)`),
-      s.prep.map(r => h("button", {cls: "pick", "data-id": r.id, onclick: () => openFunc(r.id)}, dot(r.lang), " ", title(r), h("div", {cls: "sub mono"}, r.path), tags(r.tags.filter(t => STRONG.has(t))))));
+      s.prep.map(r => h("button", {cls: "pick" + runCls(r.id), "data-id": r.id, onclick: () => openFunc(r.id)}, dot(r.lang), " ", title(r), h("div", {cls: "sub mono"}, r.path), tags(r.tags.filter(t => STRONG.has(t))), " ", runMark(r.id))));
+  }
+  /* ---- 実行の記録を重ねる ---- */
+  const ms = n => n >= 1000 ? `${(n / 1000).toFixed(1)}秒` : `${Math.round(n)}ミリ秒`;
+  const runOf = id => view.show && view.run ? view.run.funcs[id] || null : undefined;
+  const runCls = id => { const r = runOf(id); return r === undefined ? "" : r ? r.error ? " err" : " ran" : view.run.counted ? " idle" : ""; };
+  function runMark(id) {
+    const r = runOf(id);
+    if (r === undefined) return null;
+    if (!r) return view.run.counted ? h("span", {cls: "how idle"}, "今回は動いていない") : null;
+    if (r.error) return h("span", {cls: "how err"}, "ここで止まった");
+    return h("span", {cls: "how done", title: `合計 ${ms(r.ms)}(この処理の中だけ ${ms(r.self)})`}, `✔ ${r.calls}回${r.ms >= 1 ? "・" + ms(r.ms) : ""}`);
+  }
+  function runBar() {
+    const r = view.run;
+    if (!r) return h("p", {cls: "sub", css: {margin: "0 0 10px"}}, "「確かめる」で実行すると、実際に動いた処理と回数、止まった場所をここに重ねて表示できます(Python・Node.js)。");
+    const n = Object.keys(r.funcs).length, out = h("div");
+    const toggle = h("input", {type: "checkbox", checked: view.show, onchange: () => { view.show = toggle.checked; drawMid(); if (view.id) openFunc(view.id); }});
+    const word = {ok: "成功", failed: "失敗", timeout: "時間切れ", stopped: "中止"}[r.status] || r.status;
+    return h("div", {cls: "runbar " + (r.status === "ok" ? "ok" : "ng")}, h("div", {cls: "bar"},
+      h("b", {}, `実行の記録: ${r.name}`), h("span", {}, `${word}・${r.seconds}秒・${new Date(r.at * 1000).toLocaleString("ja-JP")}`),
+      h("span", {}, `動いた処理 ${n}個`), h("span", {cls: "grow"}), h("label", {cls: "sub"}, toggle, " 流れに重ねる"),
+      act("記録を消す", out, async () => { await api("forget_run", {project: state.project}); view.run = null; drawMid(); if (view.id) openFunc(view.id); }, "quiet")),
+      r.error ? h("div", {}, "止まった原因: ", h("span", {cls: "mono"}, `${r.error.type}: ${r.error.msg}`), " ",
+        r.error_at ? h("button", {cls: "link", onclick: () => openFunc(r.error_at)}, "止まった処理を見る") : null) : null,
+      r.changed.length ? h("div", {cls: "sub"}, `実行したあとに変わったファイルがあります(${r.changed.slice(0, 3).join("、")}${r.changed.length > 3 ? " ほか" : ""})。もう一度実行すると、今のコードで記録し直せます。`) : null,
+      !r.counted ? h("div", {cls: "sub"}, "回数を数えられなかったため、短い時間で終わった処理は記録されていないことがあります。") : null, out);
   }
   const link = r => [r.via && r.via !== "作る" ? h("span", {cls: "how"}, r.via) : null, r.later && r.via !== "操作" && r.via !== "登録" ? h("span", {cls: "how"}, "あとで動く") : null,
     r.weak ? h("span", {cls: "how weak", title: "どの処理が呼ばれるかを、名前だけで判断しています"}, "名前だけ一致") : null];
   function storyList(s) {
     return h("ol", {cls: "story"}, s.rows.map((r, i) => h("li", {}, Array.from({length: r.depth}, () => h("span", {cls: "rail"})),
-      h("button", {cls: r.again ? "again" : "", "data-id": r.id, onclick: () => openFunc(r.id)}, dot(r.lang),
-        h("span", {cls: "what"}, title(r)), h("span", {}, link(r), " ", tags(r.tags.filter(t => STRONG.has(t) || t === "読込")).flatMap(t => [t, " "])),
+      h("button", {cls: (r.again ? "again" : "") + runCls(r.id), "data-id": r.id, onclick: () => openFunc(r.id)}, dot(r.lang),
+        h("span", {cls: "what"}, title(r)), h("span", {}, runMark(r.id), " ", link(r), " ", tags(r.tags.filter(t => STRONG.has(t) || t === "読込")).flatMap(t => [t, " "])),
         h("span", {cls: "who"}, `${i + 1}. `, h("span", {cls: "mono"}, r.kind === "top" || r.kind === "main" ? base(r.path) : `${r.name} — ${base(r.path)}`),
           r.loop ? " 自分自身へ戻る" : r.again ? " 前に出てきた処理" : "", guessed(r) ? " 説明は名前からの推測" : "")))));
   }
@@ -145,7 +171,7 @@ async function flowTab(focus) {
     }
     for (const [id, n] of nodes) {
       const open = () => openFunc(id);
-      canvas.append(svg("g", {cls: "box", tabindex: 0, role: "button", "data-id": id, transform: `translate(${X(n)} ${Y(n)})`, onclick: open, onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }},
+      canvas.append(svg("g", {cls: "box" + runCls(id), tabindex: 0, role: "button", "data-id": id, transform: `translate(${X(n)} ${Y(n)})`, onclick: open, onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }},
         svg("title", {}, `${title(n.r)}\n${n.r.path} ${n.r.name}`), svg("rect", {cls: "bg", width: W, height: H, rx: 5}), svg("rect", {cls: "bar " + fam(n.r.lang), x: 0, y: 5, width: 4, height: H - 10, stroke: "none"}),
         svg("text", {x: 13, y: 20}, cut(title(n.r), 29)), svg("text", {cls: "s", x: 13, y: 37}, cut(n.r.kind === "top" || n.r.kind === "main" ? base(n.r.path) : `${n.r.name} — ${base(n.r.path)}`, 33))));
     }
@@ -174,7 +200,10 @@ async function flowTab(focus) {
     const toggle = h("input", {type: "checkbox", checked: view.code, onchange: () => { view.code = toggle.checked; paint(); }});
     const near = (name, list, key) => list.length ? h("div", {}, h("div", {cls: "group"}, name), list.map(c => h("button", {cls: "pick", onclick: () => openFunc(c[key])}, dot(c.lang), " ", title(c),
       h("div", {cls: "sub mono"}, `${c.kind === "top" || c.kind === "main" ? "" : c.name + " — "}${c.path}:${key === "from" ? c.line : c.line}`, c.weak ? " 名前だけ一致" : "")))) : null;
+    const rr = runOf(id);
     put(body, [d.entry ? box("note", d.entry) : null,
+      rr ? box(rr.error ? "error" : "okbox", rr.error ? `前回の実行では、ここ(${rr.line}行目)で止まりました。\n${rr.error}` : `前回の実行で ${rr.calls}回動きました(合計 ${ms(rr.ms)}、この処理の中だけ ${ms(rr.self)})。`)
+        : rr === null && view.run.counted ? box("note", "前回の実行では、この処理は動いていません。") : null,
       d.args.length ? h("p", {}, h("span", {cls: "sub"}, "受け取る値: "), h("span", {cls: "mono"}, d.args.join("、"))) : null,
       h("div", {cls: "bar"}, h("h2", {}, "処理の手順"), h("span", {cls: "grow"}), h("label", {cls: "sub"}, toggle, " コードも示す")), steps,
       d.external.length ? box("warn", "別のプログラムを動かします: " + [...new Set(d.external.map(x => x.name))].join("、")) : null,

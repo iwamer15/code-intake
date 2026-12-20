@@ -11,6 +11,7 @@ import shutil
 import string
 import sys
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -500,14 +501,15 @@ class Service:
             raise IntakeError("登録されていないコマンドです。", "command")
         return c
 
-    def run(self, project: str, name: str) -> dict:
-        """利用者が登録したコマンドだけを、明示の操作で実行する。"""
+    def run(self, project: str, name: str, trace: bool = False) -> dict:
+        """利用者が登録したコマンドだけを、明示の操作で実行する。trace なら、どの処理が動いたかも記録する。"""
         root = project_root(project)
         c = self.command(root, name)
         with self.lock:
             if any(j.status == "running" and r == root for r, j in self.jobs.values()):
                 raise IntakeError("ほかの検証を実行中です。", "busy")
-            job = verify.Job(c["command"], root, c["timeout"])
+            job = verify.Job(c["command"], root, c["timeout"], trace)
+            job.name = c["name"]
             self.jobs[job.id] = (root, job)
             while len(self.jobs) > 20:
                 self.jobs.popitem(last=False)
@@ -519,7 +521,37 @@ class Service:
         return self.jobs[jid]
 
     def job(self, jid: str) -> dict:
-        return self._job(jid)[1].to_dict()
+        root, job = self._job(jid)
+        d = job.to_dict()
+        if d["traced"] and d["status"] != "running" and not getattr(job, "saved", False):
+            snap = job.trace()
+            if snap:      # 最後の実行の記録として残す。流れの画面で重ねて表示する
+                self.store.put(f"trace:{root}", {"name": job.name, "status": d["status"], "seconds": d["seconds"],
+                                                  "at": time.time(), "snap": snap})
+            job.saved = True
+        if d["stack"]:    # いま動いている処理を、流れの画面と同じ言葉で示す
+            p = self.projects.get(root)
+            if p:
+                d["now"] = p.overlay({"fn": [[r[0], r[1], r[2], 1, 0, 0] for r in d["stack"] if len(r) >= 3]})["funcs"]
+                d["now"] = [{"id": k, **p.brief(k)} for k in d["now"]]
+        return d
+
+    def flow_run(self, project: str) -> dict:
+        """最後に記録した実行を、今のコードの処理に対応づける。"""
+        root = project_root(project)
+        rec = self.store.get(f"trace:{root}")
+        if not rec:
+            return {"run": None}
+        p = self._flow(project)
+        o = p.overlay(rec["snap"])
+        changed = [u.path for u in p.units.values() if (root / u.path).exists() and (root / u.path).stat().st_mtime > rec["at"]]
+        exc = rec["snap"].get("exc")
+        return {"run": {"name": rec["name"], "status": rec["status"], "seconds": rec["seconds"], "at": rec["at"], "lang": rec["snap"].get("lang"),
+                        "changed": changed[:20], "error": exc, **o}}
+
+    def forget_run(self, project: str) -> dict:
+        self.store.put(f"trace:{project_root(project)}", None)
+        return {"ok": True}
 
     def stop(self, jid: str) -> dict:
         job = self._job(jid)[1]

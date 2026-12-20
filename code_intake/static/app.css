@@ -121,6 +121,17 @@ table.diff tr.skip td{color:var(--sub);text-align:center;border-block:1px solid 
 .story .again .what{font-weight:400;color:var(--sub)}
 .how{font-size:12px;color:var(--accent);white-space:nowrap}
 .how.weak{color:var(--warn)}
+.how.done{color:var(--ok)}
+.how.idle{color:var(--sub)}
+.how.err{color:var(--err);font-weight:700}
+.story button.idle .what,.story button.idle .dot,.pick.idle{opacity:.5}
+.story button.err,.pick.err{box-shadow:inset 3px 0 0 var(--err)}
+.story button.ran{box-shadow:inset 3px 0 0 var(--ok)}
+.map .box.ran rect.bg{stroke:var(--ok);stroke-width:2}
+.map .box.idle{opacity:.45}
+.map .box.err rect.bg{stroke:var(--err);stroke-width:2.5}
+.runbar{border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:6px;padding:8px 12px;margin-bottom:12px;display:grid;gap:4px}
+.runbar.ng{border-left-color:var(--err)}
 
 /* 日本語の手順 */
 .steps{margin:0;padding:0;list-style:none}

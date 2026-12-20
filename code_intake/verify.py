@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
 import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -19,6 +21,8 @@ from .paths import BUILT_DIRS, iter_files, rel_of
 from .textio import TextDoc
 
 MAX_LOG = 1_000_000
+TRACERS = Path(__file__).resolve().parent / "tracers"
+_PY = re.compile(r"^(?:py|python[\d.]*|pythonw?|python\d?\.exe|py\.exe)$", re.I)
 MAX_TIMEOUT = 3600
 
 
@@ -54,6 +58,37 @@ def argv_of(command: str):
         raise IntakeError(f"コマンドの書き方が正しくありません: {e}", "command") from None
 
 
+def trace_argv(command: str, platform: str = sys.platform) -> list[str] | None:
+    """進み具合を記録できるコマンドなら、トレーサを通す形にして返す。できなければ None。
+    対象: Pythonのファイルかモジュール({python} x.py、python -m x)と、Node.jsのファイル(node x.js)。"""
+    try:
+        parts = shlex.split(command.strip(), posix=platform != "win32")
+    except ValueError:
+        return None
+    parts = [x[1:-1] if len(x) > 1 and x[0] == x[-1] == '"' else x for x in parts]
+    if not parts:
+        return None
+    exe = parts[0].replace("{python}", sys.executable)
+    name = re.split(r"[\\/]", exe)[-1]
+    rest = parts[1:]
+    if parts[0] == "{python}" or _PY.match(name) or os.path.realpath(exe) == os.path.realpath(sys.executable):
+        if name.lower().startswith("py") and not name.lower().startswith("python") and rest[:1] and re.fullmatch(r"-[23][\d.]*", rest[0]):
+            exe, rest = exe, rest[1:]          # py -3 x.py
+            pre = [parts[0], parts[1]]
+        else:
+            pre = [exe]
+        while rest and rest[0] in ("-u", "-B", "-O", "-OO", "-E", "-s", "-I"):
+            rest = rest[1:]
+        if rest[:1] == ["-m"] and len(rest) > 1:
+            return pre + [str(TRACERS / "tracer.py"), "module", rest[1], *rest[2:]]
+        if rest and rest[0].lower().endswith((".py", ".pyw")):
+            return pre + [str(TRACERS / "tracer.py"), "script", rest[0], *rest[1:]]
+        return None
+    if re.fullmatch(r"node(?:\.exe)?", name, re.I) and rest and rest[0].lower().endswith((".js", ".mjs", ".cjs")):
+        return [exe, "--require", str(TRACERS / "tracer_node.js"), *rest]
+    return None
+
+
 def windows_command(command: str, which) -> str:
     """Windowsの npm などは npm.cmd なので、名前だけでは起動できない。実体の場所に置き換える。"""
     command = command.replace("{python}", f'"{sys.executable}"')
@@ -77,7 +112,7 @@ def decode_log(data: bytes) -> str:
 class Job:
     """1回の実行。時間切れと中止では、子プロセスもまとめて止める。"""
 
-    def __init__(self, command: str, cwd: Path, timeout: float):
+    def __init__(self, command: str, cwd: Path, timeout: float, trace: bool = False):
         self.id = uuid.uuid4().hex
         self.command, self.cwd = command, cwd
         self.timeout = min(max(float(timeout), .1), MAX_TIMEOUT)
@@ -92,8 +127,19 @@ class Job:
         kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} \
             if sys.platform == "win32" else {"start_new_session": True}
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+        argv = argv_of(command)
+        self.trace_file: Path | None = None
+        self._snap, self._snap_at = None, 0
+        traced = trace_argv(command) if trace else None
+        if traced:
+            # 進み具合は一時ファイルでやり取りする。ポートは開かない
+            self._tmp = Path(tempfile.mkdtemp(prefix="code-intake-trace-"))
+            self.trace_file = self._tmp / "trace.json"
+            env.update({"CODE_INTAKE_ROOT": str(cwd), "CODE_INTAKE_TRACE": str(self.trace_file), "FORCE_COLOR": "0",
+                        "CODE_INTAKE_COUNT": "1"})   # どの処理が動いたかを確実に残すため、回数を数える
+            argv = traced
         try:
-            self.proc = subprocess.Popen(argv_of(command), cwd=cwd, stdin=subprocess.DEVNULL,
+            self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kw)
         except FileNotFoundError:
             name = argv_of(command)[0] if sys.platform != "win32" else command.split()[0]
@@ -138,6 +184,9 @@ class Job:
         if not self._reader.is_alive():
             self.proc.stdout.close()
         self.seconds = time.monotonic() - self.started
+        if self.trace_file:
+            self.trace()                  # 最後の状況を読んでから、一時ファイルを片付ける
+            shutil.rmtree(self._tmp, ignore_errors=True)
         self.status = status or ("ok" if self.code == 0 else "failed")
 
     def _kill(self):
@@ -155,13 +204,29 @@ class Job:
         self._stop.set()
         self.thread.join(5)
 
+    def trace(self) -> dict | None:
+        """トレーサが書き出した最新の状況。書き換え中や壊れたものは読み飛ばす。"""
+        f = self.trace_file
+        if not f:
+            return None
+        try:
+            at = f.stat().st_mtime_ns
+            if at != self._snap_at:
+                snap = json.loads(f.read_text("utf-8"))
+                if isinstance(snap, dict) and isinstance(snap.get("fn"), list):
+                    self._snap, self._snap_at = snap, at
+        except (OSError, ValueError):
+            pass
+        return self._snap
+
     def to_dict(self) -> dict:
         with self.lock:
             text = decode_log(bytes(self.log))
         running = self.status == "running"
         return {"job": self.id, "command": self.command, "status": self.status, "code": self.code,
                 "log": ("(前半は省略)\n" if self.dropped else "") + text,
-                "seconds": round(time.monotonic() - self.started if running else self.seconds, 2)}
+                "seconds": round(time.monotonic() - self.started if running else self.seconds, 2),
+                "traced": bool(self.trace_file), "stack": (self.trace() or {}).get("stack", []) if running else []}
 
 
 _FRAMES = [re.compile(x, re.M) for x in (
