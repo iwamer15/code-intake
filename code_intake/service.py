@@ -7,6 +7,7 @@ import binascii
 import difflib
 import os
 import re
+import shutil
 import string
 import sys
 import threading
@@ -15,15 +16,16 @@ from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import agent, callers, extract, llm, optimize, planner, verify, zipintake
+from . import agent, ask, callers, explain, extract, flow, launch, llm, optimize, planner, verify, zipintake
 from .errors import IntakeError
 from .matching import flatten
 from .paths import SKIP_DIRS, iter_files, project_root, rel_of, safe_path
-from .sections import language_for
+from .languages import by_name, guess, language_for, zone_for
 from .store import Change, Store
 from .textio import TextDoc, sha256, split_text
 
 MAX_SOURCE = 2_000_000
+SHELL = ("bash", "sh", "shell", "console", "powershell", "ps1", "cmd", "bat", "batch", "terminal", "text", "plaintext")
 
 
 class Service:
@@ -34,6 +36,7 @@ class Service:
         self.compares: OrderedDict[str, optimize.Compare] = OrderedDict()
         self.agents: OrderedDict[str, agent.Agent] = OrderedDict()
         self.jobs: OrderedDict[str, tuple[Path, verify.Job]] = OrderedDict()
+        self.projects: OrderedDict[Path, flow.Project] = OrderedDict()
         self.lock = threading.RLock()
 
     def close(self):
@@ -77,6 +80,18 @@ class Service:
         return {"path": str(root), "name": root.name,
                 "files": [rel_of(root, p) for p in iter_files(root, limit=5000)]}
 
+    def sample(self) -> dict:
+        """同梱のサンプルを作業用の場所に複製して開く。元のサンプルは変えない。"""
+        src = Path(__file__).resolve().parent.parent / "samples"
+        dst = self.store.home / "sample" / "cae-demo"
+        if not (src / "cae-demo").is_dir():
+            raise IntakeError("サンプルが見つかりません。", "missing")
+        if not dst.exists():
+            shutil.copytree(src / "cae-demo", dst)
+        r = self.open_project(str(dst))
+        reply = src / "copilot-reply.md"
+        return {**r, "reply": reply.read_text("utf-8") if reply.is_file() else ""}
+
     def recent(self) -> list[str]:
         return [p for p in self.store.get("recent", []) if Path(p).is_dir()]
 
@@ -89,8 +104,11 @@ class Service:
         out = []
         for b in blocks:
             d = b.to_dict()
+            lang = by_name(b.language)
+            d["label"] = lang.label if lang else b.language
+            d["usage"] = b.language in SHELL    # 実行方法の説明。ファイルとしては扱わない
             d["targets"] = self.suggest(root, b.code, b.path_hint, b.language) if b.language not in (
-                "diff", "patch") else []
+                "diff", "patch", *SHELL) or b.path_hint else []
             # 1つに絞れるときだけ最初から選んでおく
             t = d["targets"]
             clear = t and t[0]["score"] >= .5 and (len(t) == 1 or t[0]["score"] - t[1]["score"] >= .25)
@@ -103,14 +121,15 @@ class Service:
         hint = hint.replace("\\", "/").strip("/")
         while hint.startswith("./"):
             hint = hint[2:]
-        lang = language_for("x.py") if language in ("python", "") else None
+        lang = by_name(language) or (guess(code) if not language else None)
         want: dict[str, float] = {}
         if lang:
             secs, _, err = lang.split(split_text(code), incoming=True)
             if not err:
-                weights = {"function": 1, "method": 1, "class": 1, "constant": .5}
+                weights = {"function": 1, "method": 1, "class": 1, "constant": .5, "property": .7, "rule": 1,
+                           "element": 1, "call": 1}
                 for s in flatten(secs):
-                    if s.kind in weights and s.name not in ("__init__", "main"):
+                    if s.kind in weights and s.name and s.name not in ("__init__", "main", "html", "body", "*"):
                         want[s.key] = weights[s.kind]
         out = []
         for p in iter_files(root):
@@ -123,16 +142,19 @@ class Service:
                     score, basis = .7, ["パスの末尾が一致"]
                 elif p.name.lower() == hint.rsplit("/", 1)[-1].lower():
                     score, basis = .5, ["ファイル名が一致"]
-            if want and language_for(rel):
+            other = language_for(rel) if want else None
+            zone = zone_for(other, lang)
+            if other and (other.family == lang.family or zone):
                 try:
                     if p.stat().st_size > MAX_SOURCE:
                         continue
-                    secs, _, _ = lang.split(TextDoc.from_bytes(p.read_bytes()).lines)
+                    lines = TextDoc.from_bytes(p.read_bytes()).lines
+                    secs, _, _ = other.split(lines, zone=zone) if zone else other.split(lines)
                 except (OSError, IntakeError):
                     continue
                 flat = list(flatten(secs))
                 keys = {s.key for s in flat}
-                names = {s.name for s in flat if s.kind == "method"}
+                names = {s.name for s in flat if s.kind in ("method", "property") or s.parent and s.kind == "function"}
                 hit = [k for k in want if k in keys]
                 loose = [k for k in want if k not in keys and "." not in k and k in names]
                 part = (sum(want[k] for k in hit) + .6 * sum(want[k] for k in loose)) / sum(want.values())
@@ -140,6 +162,9 @@ class Service:
                     score = max(score, .95 * part) if not score else min(1.0, score + .3 * part)
                     shown = ", ".join((hit + loose)[:4])
                     basis.append(f"同じ名前がある: {shown}" + ("ほか" if len(hit + loose) > 4 else ""))
+            if score and language_for(rel) is not None and lang is not None and not (
+                    language_for(rel).family == lang.family or zone_for(language_for(rel), lang)):
+                score *= .5      # 名前は近くても、言語が違う
             if score:
                 out.append({"path": rel, "score": round(score, 2), "basis": "、".join(basis), "exists": True})
         out.sort(key=lambda x: (-x["score"], x["path"]))
@@ -151,11 +176,92 @@ class Service:
                 pass
         return out[:8]
 
-    def plan(self, project: str, path: str, code: str, mode: str = "sections") -> dict:
+    def plan(self, project: str, path: str, code: str, mode: str = "sections", language: str = "") -> dict:
         root = project_root(project)
         if mode not in ("sections", "file"):
             raise IntakeError("照合の方法が正しくありません。")
-        return self.keep(root, planner.build_plan(root, path.strip(), code, mode))
+        return self.keep(root, planner.build_plan(root, path.strip(), code, mode, by_name(language)))
+
+    def plan_many(self, project: str, parts: list) -> dict:
+        """回答の中の複数のコードを、ファイルごとにまとめて照合する。失敗は1件ずつ返す。"""
+        groups: OrderedDict[tuple, list] = OrderedDict()
+        root = project_root(project)
+        for x in parts:
+            if not isinstance(x, dict) or not all(isinstance(x.get(k), str) for k in ("path", "code")):
+                raise IntakeError("入力が正しくありません。", "input")
+            path = x["path"].strip().replace("\\", "/")
+            target = language_for(path)
+            lang = by_name(x.get("language", ""))
+            # 同じHTMLに入れるJavaScriptとCSSは、行き先が別なので別々に扱う
+            groups.setdefault((path.lower(), zone_for(target, lang)), []).append({**x, "path": path, "lang": lang})
+        out, seen = [], {}
+        for (key, zone), items in groups.items():
+            entry = {"path": items[0]["path"], "blocks": [x.get("index", 0) for x in items]}
+            try:
+                if not key:
+                    raise IntakeError("置き場所のファイルを選んでください。", "path")
+                if key in seen:
+                    raise IntakeError(f"{items[0]['path']} への変更が2種類あります。先の分を適用してから、もう一度読み込んでください。", "twice")
+                mode = "file" if any(x.get("mode") == "file" for x in items) else "sections"
+                if mode == "file" and len(items) > 1:
+                    raise IntakeError("同じファイルに複数のコードがあるときは、全体の置き換えはできません。", "twice")
+                code = "\n\n".join(x["code"].rstrip("\r\n") for x in items) + "\n"
+                seen[key] = True
+                entry["plan"] = self.keep(root, planner.build_plan(root, items[0]["path"], code, mode, items[0]["lang"]))
+            except IntakeError as e:
+                entry["error"], entry["code"] = e.message, e.code
+            out.append(entry)
+        return {"files": out}
+
+    def _many(self, items: list) -> tuple[Path, list[tuple]]:
+        if not items:
+            raise IntakeError("適用するものがありません。", "nothing")
+        roots, out, problems = set(), [], []
+        for x in items:
+            if not isinstance(x, dict) or not isinstance(x.get("plan"), str) or not isinstance(x.get("decisions", {}), dict):
+                raise IntakeError("入力が正しくありません。", "input")
+            root, p = self._plan(x["plan"])
+            roots.add(root)
+            try:
+                out.append((p, x.get("decisions", {}), planner.compose(p, x.get("decisions", {}))))
+            except IntakeError as e:
+                if e.code == "nothing":
+                    continue                # 全部を却下したファイル
+                problems.append(f"{p.path}: {e.message}")
+        if problems:
+            raise IntakeError("\n".join(problems), "unresolved", problems)
+        if not out:
+            raise IntakeError("採用した変更がありません。", "nothing")
+        if len(roots) != 1:
+            raise IntakeError("別のプロジェクトの計画が混ざっています。", "stale")
+        return roots.pop(), out
+
+    @staticmethod
+    def _key(changes) -> str:
+        return sha256(repr([(p.path, p.base_sha, sha256(data)) for p, _, data in changes]).encode())
+
+    def preview_many(self, items: list) -> dict:
+        """複数のファイルの仕上がりと、処理の流れの変化。書き込みはしない。"""
+        root, changes = self._many(items)
+        files = [{"path": p.path, "exists": p.exists,
+                  "rows": planner.diff_rows(p.doc.lines, TextDoc.from_bytes(data).lines, context=3)}
+                 for p, _, data in changes]
+        trio = [(p.path, p.doc.raw if p.exists else None, data) for p, _, data in changes]
+        return {"sha": self._key(changes), "files": files, **self._impact(root, trio, [c[0] for c in trio]),
+                "flow": explain.compare(trio)}
+
+    def apply_many(self, items: list, sha: str, label: str = "") -> dict:
+        """まとめて1回の適用にする。取り消しも1回で済む。"""
+        root, changes = self._many(items)
+        if self._key(changes) != sha:
+            raise IntakeError("確認した内容と選択が変わっています。もう一度確認してください。", "stale")
+        names = [p.path for p, _, _ in changes]
+        aid = self.store.apply(root, [Change(p.path, p.base_sha, data) for p, _, data in changes],
+                               label or (f"{names[0]} に適用" if len(names) == 1 else f"{names[0]} ほか{len(names) - 1}件に適用"))
+        with self.lock:
+            for x in items:
+                self.plans.pop(x["plan"], None)
+        return {"apply": aid, "paths": names}
 
     def keep(self, root: Path, p: planner.Plan) -> dict:
         pid = uuid.uuid4().hex
@@ -183,7 +289,8 @@ class Service:
         """呼び出し元と、未審査の可能性があるimport。"""
         calls, imports = [], []
         for path, before, after in changes:
-            if not language_for(path):
+            lang = language_for(path)
+            if not lang:
                 continue
             try:
                 new = TextDoc.from_bytes(after)
@@ -191,7 +298,11 @@ class Service:
             except IntakeError:
                 continue
             if old:
-                calls += callers.find_callers(root, path, callers.changed_symbols(old.lines, new.lines))
+                symbols = callers.changed_symbols(old.lines, new.lines, lang)
+                calls += (callers.find_callers if lang.name == "python" else callers.find_mentions)(root, path, symbols)
+            if lang.name != "python":
+                imports += [{"path": path, **x} for x in callers.unknown_packages(root, lang, new.lines, path, extra)]
+                continue
             imports += [{"path": path, **x} for x in callers.unknown_imports(root, new.text, extra)]
         return {"callers": calls[:300], "imports": imports}
 
@@ -318,7 +429,49 @@ class Service:
         return {"apply": self.store.apply(b.root, changes, f"ZIPから{len(changes)}件を適用"),
                 "path": f"{len(changes)}件のファイル"}
 
+    # ---- 処理の流れ ----
+    def _flow(self, project: str) -> flow.Project:
+        root = project_root(project)
+        with self.lock:
+            p = self.projects.setdefault(root, flow.Project(root))
+            self.projects.move_to_end(root)
+            while len(self.projects) > 3:
+                self.projects.popitem(last=False)
+        return p.refresh()
+
+    def flow(self, project: str) -> dict:
+        return self._flow(project).overview()
+
+    def flow_story(self, project: str, entry: str) -> dict:
+        return self._flow(project).story(entry)
+
+    def flow_detail(self, project: str, fid: str) -> dict:
+        return self._flow(project).detail(fid)
+
+    # ---- 依頼文 ----
+    def ask_info(self, project: str) -> dict:
+        root = project_root(project)
+        return {"kinds": [{"id": k, "label": v[0]} for k, v in ask.KINDS.items()], "notes": self.store.get(f"notes:{root}", ""),
+                "limit": self.store.get("ask_limit", 8000)}
+
+    def ask_outline(self, project: str, path: str) -> dict:
+        return ask.outline(project_root(project), path)
+
+    def ask_build(self, project: str, kind: str, task: str, notes: str, files: list, limit: int) -> dict:
+        root = project_root(project)
+        if limit and not 1000 <= limit <= 1_000_000:
+            raise IntakeError("1回に貼る長さは、1000文字以上にしてください(0なら分けません)。", "input")
+        r = ask.build(root, kind, task, notes, files, limit)
+        self.store.put(f"notes:{root}", notes)
+        self.store.put("ask_limit", limit)
+        return r
+
     # ---- 検証 ----
+    def suggest_commands(self, project: str) -> dict:
+        """このプロジェクトで使えそうなコマンド。登録するまで実行はできない。"""
+        have = {c["command"] for c in self.commands(project)}
+        return {"items": [c for c in launch.commands(project_root(project)) if c["command"] not in have]}
+
     def syntax(self, project: str) -> dict:
         return verify.syntax_report(project_root(project))
 

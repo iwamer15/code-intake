@@ -9,12 +9,15 @@ from . import omission
 from .errors import IntakeError
 from .matching import Candidate, Match, Matcher
 from .paths import safe_path
-from .sections import check_syntax, language_for, reindent, try_parse
+from .languages import HTML, guess, language_for, markup, zone_for
+from .sections import check_syntax, path_comment, try_parse
 from .textio import TextDoc, declared_encoding, sha256, split_text
 
 KIND_JA = {"import": "import", "constant": "定数", "function": "関数", "class": "クラス",
            "method": "メソッド", "main": "__main__", "docstring": "説明文", "other": "文",
-           "file": "ファイル全体"}
+           "file": "ファイル全体", "declaration": "宣言", "property": "プロパティ", "rule": "スタイル",
+           "element": "要素", "call": "登録", "directive": "指示"}
+_BLOCK = ("function", "method", "class", "main", "property", "rule", "element", "call")
 
 
 def diff_rows(old: list[str], new: list[str], old_no: int = 1, new_no: int = 1,
@@ -57,6 +60,7 @@ class Item:
     omissions: list[dict]
     start_line: int = 1
     header_only: bool = False
+    title: str = ""
 
     def decision(self) -> str | None:
         """最初の状態。迷う余地のないものだけ採用にしておく。"""
@@ -75,6 +79,8 @@ class Plan:
     infos: list[str] = field(default_factory=list)
     base_ok: bool = True
     python: bool = False
+    lang: object = None      # 対象ファイルの言語
+    source: object = None    # 受け取ったコードの言語(HTMLにJavaScriptを入れるときなどに違う)
 
     @property
     def base_sha(self) -> str | None:
@@ -85,32 +91,28 @@ class Plan:
         for it in self.items:
             cands = []
             for n, c in enumerate(it.candidates):
-                new = _render(it.lines, c, it.kind)
+                new = _render(self, it.lines, c, it.kind)
                 cands.append({
                     "id": n, "action": c.action, "label": c.label, "basis": c.basis, "score": c.score,
                     "rows": diff_rows(self.doc.lines[c.start:c.end], new, c.start + 1, c.start + 1)
                     if c.action != "none" else []})
             items.append({
-                "id": it.id, "kind": it.kind, "kindLabel": KIND_JA[it.kind], "label": it.label,
+                "id": it.id, "kind": it.kind, "kindLabel": it.title or KIND_JA[it.kind], "label": it.label,
                 "status": it.status, "choice": it.choice, "decision": it.decision(),
                 "warnings": it.warnings, "omissions": it.omissions, "text": "\n".join(it.lines),
                 "candidates": cands})
         return {"path": self.path, "mode": self.mode, "exists": self.exists, "items": items,
                 "infos": self.infos, "encoding": self.doc.encoding, "python": self.python,
+                "language": self.lang.label if self.lang else "",
                 "newline": {"\r\n": "CRLF", "\n": "LF", "\r": "CR"}[self.doc.newline]}
 
 
-def _render(lines: list[str], c: Candidate, kind: str) -> list[str]:
-    return list(lines) if kind == "file" else reindent(lines, c.indent)
+def _render(plan, lines: list[str], c: Candidate, kind: str) -> list[str]:
+    return list(lines) if kind == "file" else plan.source.reindent(lines, c.indent)
 
 
-def _omissions(lines: list[str]) -> list[dict]:
-    tree, off, _ = try_parse("\n".join(lines) + "\n")
-    return omission.find_python(lines, tree, off)
-
-
-def build_plan(root, path: str, code: str, mode: str = "sections") -> Plan:
-    """mode: sections(セクション単位) / file(ファイル全体)"""
+def build_plan(root, path: str, code: str, mode: str = "sections", source=None) -> Plan:
+    """mode: sections(セクション単位) / file(ファイル全体)。source は受け取ったコードの言語。"""
     target = safe_path(root, path)
     path = path.replace("\\", "/")
     if target.is_dir():
@@ -121,54 +123,92 @@ def build_plan(root, path: str, code: str, mode: str = "sections") -> Plan:
     if not any(x.strip() for x in lines):
         raise IntakeError("コードが空です。", "empty")
     lang = language_for(path)
-    plan = Plan(path, mode, doc, exists, python=lang is not None)
+    seen = guess(code) if exists and lang else None
+    if lang is HTML and not zone_for(lang, source) and seen is not None and seen is not HTML:
+        source = seen              # 言語名がなくても、HTML全体をJavaScriptなどで置き換えてしまわない
+    zone = zone_for(lang, source) if exists else ""
+    # 推定だけでは間違えることがある。付いていた言語名とも一致するときか、HTMLにタグのないコードが来たときに止める
+    if lang is HTML and exists and not zone and not markup(code):
+        raise IntakeError(f"受け取ったコードは{f' {seen.label} のようで、' if seen else ''}HTMLではないため、このHTMLには入れられません。置き場所を確かめてください。", "language")
+    if seen is not None and not zone and seen.family != lang.family and source is not None and source.family == seen.family:
+        raise IntakeError(f"受け取ったコードは {seen.label} のようですが、置き場所は {lang.label} のファイルです。置き場所を確かめてください。", "language")
+    plan = Plan(path, mode, doc, exists, python=lang is not None and lang.name == "python", lang=lang,
+                source=source if zone else lang)
     if not lang:
         if mode != "file" and exists:
             plan.infos.append("この種類のファイルはセクションに分けられないため、ファイル全体の差分で扱います。")
         return _file_plan(plan, lines, omission.find_text(lines))
+    if zone:
+        mode = "sections"
+        if not any(t == zone for t, *_ in HTML.blocks(doc.lines)):
+            raise IntakeError(f"このHTMLには <{zone}> の部分がないため、入れる場所がありません。"
+                              "HTMLごと出し直してもらうか、別のファイルを選んでください。", "place")
 
-    secs, tree, err = lang.split(lines, incoming=True)
+    secs, walker, err = plan.source.split(lines, incoming=True)
     if err:
         near = lines[err["line"] - 1].strip() if err["line"] <= len(lines) else ""
         msg = f"受け取ったコードに構文エラーがあります({err['line']}行目: {err['message']})。"
         if omission.find_text(lines):
             msg += "省略された箇所が原因の可能性があります。"
-        raise IntakeError(msg + "直してから読み込み直してください。", "syntax",
-                          {**err, "text": near})
-    old_secs, _, old_err = lang.split(doc.lines)
+        if plan.python or mode != "file" and exists:
+            more = "" if plan.python else "コピー漏れがなければ「ファイル全体を置き換え」も選べます。"
+            raise IntakeError(msg + "直してから読み込み直してください。" + more, "syntax", {**err, "text": near})
+        plan = _file_plan(plan, lines, plan.source.omissions(lines))
+        plan.items[0].choice = None
+        plan.items[0].warnings.insert(0, msg + "このまま使うかどうかを確かめてください。")
+        return plan
+    if lang is HTML and not zone and mode != "file" and exists:
+        tops = [x for x in lines if x.strip()]
+        ids = [x for x in secs if x.kind == "element"]
+        whole = any("<html" in x.lower() or "<!doctype" in x.lower() for x in lines)
+        loose = [i for i, x in enumerate(lines) if x.strip() and not any(e.start <= i < e.end for e in ids)]
+        if whole or not ids or loose or not tops:
+            plan.infos.append("HTMLは、idの付いた要素だけなら部分ごとに照合できます。今回はファイル全体の差分で扱います。")
+            return _file_plan(plan, lines, plan.source.omissions(lines))
+        # 入れ子の内側は、外側の要素と一緒に置き換わる
+        secs = [x for x in ids if not any(y is not x and y.start <= x.start and x.end <= y.end for y in ids)]
+    old_secs, old_walker, old_err = lang.split(doc.lines, zone=zone) if zone else lang.split(doc.lines)
     if old_err:
         plan.base_ok = False
-        plan.infos.append(f"既存のファイルに構文エラーがあるため({old_err['line']}行目: "
+        plan.infos.append(f"既存のファイルを解析できないため({old_err['line']}行目: "
                           f"{old_err['message']})、ファイル全体の差分で扱います。")
+        if zone:
+            raise IntakeError(plan.infos[-1].split("、ファイル全体")[0] + "、差し込めません。", "syntax", old_err)
     if mode == "file" or old_err or not exists:
-        return _file_plan(plan, lines, _omissions(lines))
+        return _file_plan(plan, lines, plan.source.omissions(lines))
 
     plan.mode = "sections"
-    matcher = Matcher(lines, secs, doc.lines, old_secs)
+    matcher = Matcher(lines, secs, doc.lines, old_secs, plan.source, getattr(old_walker, "spaces", ()),
+                      lang.region(doc.lines, old_secs, zone))
     matches = matcher.run()
     plan.infos += matcher.infos
     covered = {n for s in secs for n in range(s.start, s.end)} - {
         n for s in secs if s.kind == "class" and s.header_end
         for n in range(s.header_end, s.end)} | {
         n for m in matches if not m.header_only for n in range(m.section.start, m.section.end)}
-    for i, line in enumerate(lines):
-        if i not in covered and line.strip().startswith("#"):
-            what = "省略の目印とみなし、" if omission.is_marker(line) else "どのセクションにも属さないため、"
-            plan.infos.append(f"{i + 1}行目のコメント「{line.strip()[:60]}」は、{what}適用しません。")
+    comments = [(i, x) for i, x in enumerate(lines) if x.strip().startswith("#")] if plan.python else (
+        list(walker.scan.comments) if hasattr(walker, "scan") else [])
+    for i, line in comments:
+        if i in covered or (not plan.python and lines[i].strip() != line.strip()) or not line.strip(" \t*/"):
+            continue
+        if i == 0 and path_comment(line):
+            continue       # 置き場所を書いただけの行
+        what = "省略の目印とみなし、" if omission.is_marker(line) else "どのセクションにも属さないため、"
+        plan.infos.append(f"{i + 1}行目のコメント「{line.strip()[:60]}」は、{what}適用しません。")
     for n, m in enumerate(matches):
-        plan.items.append(_item(f"s{n}", m, lines))
+        plan.items.append(_item(plan, f"s{n}", m, lines))
     if not plan.items:
         raise IntakeError("適用できるコードが見つかりません(コメントや省略だけのようです)。", "empty")
     return plan
 
 
-def _item(iid: str, m: Match, lines: list[str]) -> Item:
+def _item(plan: Plan, iid: str, m: Match, lines: list[str]) -> Item:
     s = m.section
     body = m.lines or (lines[s.start:s.header_end] if m.header_only else lines[s.start:s.end])
-    om = [] if m.status == "same" else _omissions(body)
+    om = [] if m.status == "same" else plan.source.omissions(body)
     label = s.label + (" の見出し" if m.header_only else "")
     return Item(iid, s.kind, label, body, m.candidates, m.choice, m.status, m.warnings, om,
-                s.start + 1, m.header_only)
+                s.start + 1, m.header_only, s.title)
 
 
 def _file_plan(plan: Plan, lines: list[str], om: list[dict]) -> Plan:
@@ -214,14 +254,15 @@ def _resolve(plan: Plan, decisions: dict):
             if not any(x.strip() for x in lines):
                 problems.append(f"{it.label}: 内容が空です。不要なら却下してください")
                 continue
-            if plan.python:
-                if not it.header_only:
-                    err = try_parse("\n".join(lines) + "\n")[2]
+            if plan.source:
+                if not it.header_only and (plan.python or plan.mode != "file"):
+                    text = "\n".join(lines) + "\n"
+                    err = try_parse(text)[2] if plan.python else plan.source.check(text)
                     if err:
                         problems.append(f"{it.label}: 編集後の{err['line']}行目に構文エラーがあります"
                                         f"({err['message']})")
                         continue
-                om = _omissions(lines)
+                om = plan.source.omissions(lines)
             else:
                 om = omission.find_text(lines)
         if om and d.get("ack") is not True:
@@ -255,7 +296,7 @@ def compose(plan: Plan, decisions: dict) -> bytes:
     inserts: dict[int, list] = {}
     targets: dict[tuple, str] = {}
     for it, c, lines in chosen:
-        new = _render(lines, c, it.kind)
+        new = _render(plan, lines, c, it.kind)
         if c.action == "replace":
             key = (c.section.start, c.section.end, c.end)
             if key in targets:
@@ -265,25 +306,28 @@ def compose(plan: Plan, decisions: dict) -> bytes:
             edits.append((c.start, c.end, new))
         else:
             inserts.setdefault(c.start, []).append((it, c, new))
+    gap = plan.lang.gap
     for pos, group in inserts.items():
         out: list[str] = []
         # 同じ位置への追加は、内側(字下げの深い方)から並べる
         group.sort(key=lambda g: -len(g[1].indent.expandtabs(8)))
         prev_sep = 0
         for k, (it, c, new) in enumerate(group):
-            block = it.kind in ("function", "method", "class", "main")
-            sep = (1 if c.indent else 2) if block else 0
+            block = it.kind in _BLOCK
+            sep = (1 if c.indent else gap) if block else 0
             if k:
                 out += [""] * max(sep, prev_sep)
             elif pos and sep:
-                opening = old[pos - 1].rstrip().endswith(":") and c.indent
+                opening = old[pos - 1].rstrip().endswith((":", "{", ">")) and c.indent
                 out += [""] * (0 if opening else max(0, sep - _blank_run(old, pos - 1, -1)))
             out += new
             prev_sep = sep
         if pos < len(old) and prev_sep:
             # 次に来る行の深さに合わせて空ける
             nxt = next((x for x in old[pos:] if x.strip()), "")
-            want = prev_sep if nxt[:1] in (" ", "\t") else 2
+            want = prev_sep if nxt[:1] in (" ", "\t") else gap
+            if nxt.strip().startswith(("}", "</")):
+                want = 0
             out += [""] * max(0, want - _blank_run(old, pos, 1))
         edits.append((pos, pos, out))
     data = plan.doc.splice(edits)
@@ -309,10 +353,11 @@ def _whole(plan: Plan, lines: list[str]) -> bytes:
 def _verify(plan: Plan, data: bytes):
     if plan.exists and data == plan.doc.raw:
         raise IntakeError("変更はありません。", "nothing")
-    if plan.python:
+    if plan.lang and (plan.python or plan.mode != "file"):
         text = TextDoc.from_bytes(data).text
-        err = check_syntax(text)
-        if err and (not plan.base_ok or check_syntax(plan.doc.text)) and plan.mode != "file":
+        check = check_syntax if plan.python else plan.lang.check
+        err = check(text)
+        if err and (not plan.base_ok or check(plan.doc.text)) and plan.mode != "file":
             return
         if err:
             raise IntakeError(f"組み立てた結果が構文エラーになるため、適用を止めました"

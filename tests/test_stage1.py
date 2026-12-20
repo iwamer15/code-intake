@@ -286,14 +286,14 @@ class Sections(Base):
                  {p["items"][0]["id"]: {"decision": "accept", "text": "return 1"}})
         self.assertEqual(f.read_bytes(), BASE.encode())
 
-    def test_Python以外はファイル単位(self):
-        f = self.put("a\r\nb\r\n", "x.js")
-        p = self.plan("a\nc\n", "x.js")
+    def test_未対応の種類はファイル単位(self):
+        f = self.put("a\r\nb\r\n", "x.txt")
+        p = self.plan("a\nc\n", "x.txt")
         self.assertEqual(p["mode"], "file")
         self.assertIsNone(p["items"][0]["choice"])
         self.apply(p, {"s0": {"decision": "accept", "candidate": 0}})
         self.assertEqual(f.read_bytes(), b"a\r\nc\r\n")
-        p = self.plan("a\n// ... existing code ...\n", "x.js")
+        p = self.plan("a\n// ... existing code ...\n", "x.txt")
         self.assertTrue(p["items"][0]["omissions"])
 
 

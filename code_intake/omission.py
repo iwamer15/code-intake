@@ -12,7 +12,7 @@ _PATTERNS = [re.compile(p, re.I) for p in (
     r"省略(?!時|した場合|する場合|された場合|すると|可|でき|値|形|名|不可|せず|しない)",
     r"(?:既存|元|従来|現状|これまで|以前)(?:の(?:コード|処理|実装|ロジック|内容|メソッド|関数|まま)|と同じ|と同様|のまま)",
     r"(?:以下|以降|残り|その他|ほか|他)(?:の\S{0,12}?)?(?:は|も)?(?:同じ|同様|略|そのまま|変更なし|変更無し)",
-    r"(?:変更(?:なし|無し|ありません)|[(（]略[)）]|中略|後略|前略|以下略)",
+    r"(?:変更(?:なし|無し|ありません)|[(（]略[)）]|中略|載せていません|後略|前略|以下略)",
     r"(?:上記|前回|前述|先ほど)と(?:同じ|同様)",
     r"\b(?:rest|remainder) of (?:the |your |my )?\w+",
     r"\b(?:existing|previous|original|other|remaining) (?:\w+ )?(?:code|logic|implementation|methods?|functions?|content|imports?)\b",
@@ -23,6 +23,8 @@ _PATTERNS = [re.compile(p, re.I) for p in (
 
 
 def is_marker(comment: str) -> bool:
+    if re.match(r"//[/!](?!\s*(?:\.{3}|…))", comment.strip()):
+        return False              # 文書コメントは説明文や使用例なので、「...」で始まるときだけ目印とみなす
     body = comment.strip().lstrip("#/<!-*; ").strip()
     return bool(body) and any(p.search(body) for p in _PATTERNS)
 
@@ -62,6 +64,6 @@ def find_text(lines: list[str]) -> list[dict]:
         s = line.strip()
         m = re.search(r"(?:^|\s)(#|//|/\*|<!--|--|;|rem\b|')(.*)$", s, re.I)
         if re.fullmatch(r"(?:\.{3,}|…+)", s) or (m and is_marker(m.group(2))) or (
-                re.match(r"(?:\.{3,}|…)", s) and is_marker(s)):
+                re.match(r"(?:\.{3,}|…)(?![\w\[({])", s) and is_marker(s)):
             out.append({"line": i + 1, "text": s})
     return out

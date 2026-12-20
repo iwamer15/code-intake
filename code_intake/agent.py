@@ -17,7 +17,7 @@ from .textio import TextDoc
 MAX_STEPS = 50
 _SECRET = re.compile(r"(^|/)(\.env[^/]*|.*\.(pem|key|pfx|p12)|id_rsa[^/]*|.*credentials[^/]*|.*secret[^/]*)$", re.I)
 
-SYSTEM = """あなたはPythonのプロジェクトを直す助手です。1回の返答では、次のJSONを1つだけ返してください。
+SYSTEM = """あなたはプログラムのプロジェクトを直す助手です。1回の返答では、次のJSONを1つだけ返してください。
 {"action": "list"}  ファイルの一覧を見る
 {"action": "read", "path": "相対パス"}  ファイルを読む
 {"action": "write", "path": "相対パス", "code": "変更する関数やクラスの全体"}  書き込みを提案する(利用者が確認する)
