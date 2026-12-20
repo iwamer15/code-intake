@@ -26,6 +26,7 @@ OUTPUT_DIRS = {"build", "target", "obj", "x64", "out", "coverage", ".next", "Deb
 FOREIGN_DIRS = {"vendor", "third_party", "thirdparty", "external", "extern", "deps", "3rdparty"}
 CPP_SUFFIXES = (".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".inl", ".ipp")
 MAX_SOURCE = 2_000_000
+_NAKED = re.compile(r"\bnaked\b")    # アセンブリだけを書く関数には、ほかの文を置けない
 _CONSTEXPR = re.compile(r"\b(?:constexpr|consteval)\b")
 _RUST_SKIP = re.compile(r"\b(?:const|async)\s+(?:unsafe\s+)?(?:extern\s+(?:\"[^\"]*\"\s*)?)?fn\b")
 _PCH = re.compile(r'^\s*#\s*include\s*["<]\s*(?:stdafx|pch|precomp\w*)\.h\s*[">]', re.I)
@@ -99,7 +100,7 @@ def instrument_cpp(text: str, rel: str, first_id: int):
     """C++ のファイルに計測を入れる。(新しい文字列, [(rel, 行, 名前)])"""
     sites, edits = [], []
     for o, line, name, head, close in functions(CPP, text):
-        if _CONSTEXPR.search(head) or re.search(r"=\s*(?:default|delete)\s*$", head):
+        if _CONSTEXPR.search(head) or re.search(r"=\s*(?:default|delete)\s*$", head) or _NAKED.search(head):
             continue
         sites.append((rel, line, name))
         edits.append((o + 1, f"ci_probe::Guard ci_g_({first_id + len(sites) - 1});"))
