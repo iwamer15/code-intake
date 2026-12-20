@@ -110,9 +110,15 @@ def decode_log(data: bytes) -> str:
 
 
 class Job:
-    """1回の実行。時間切れと中止では、子プロセスもまとめて止める。"""
+    """1回の実行。先に動かす手順(ビルドなど)があれば順に動かし、失敗したらそこで止める。
+    時間切れと中止では、子プロセスもまとめて止める。
 
-    def __init__(self, command: str, cwd: Path, timeout: float, trace: bool = False):
+    trace: Python / Node の本番の手順を、トレーサを通して動かす。
+    native: C++ / Rust の記録用の写しの計測表(sites)。あれば本番の手順に記録先を渡す。
+    """
+
+    def __init__(self, command: str, cwd: Path, timeout: float, trace: bool = False,
+                 before: list | tuple = (), native: list | None = None):
         self.id = uuid.uuid4().hex
         self.command, self.cwd = command, cwd
         self.timeout = min(max(float(timeout), .1), MAX_TIMEOUT)
@@ -124,35 +130,54 @@ class Job:
         self.seconds = 0.0
         self.lock = threading.Lock()
         self._stop = threading.Event()
-        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} \
-            if sys.platform == "win32" else {"start_new_session": True}
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
-        argv = argv_of(command)
+        # (名前, コマンド, 制限時間)。最後が本番
+        self.steps = [(str(n), str(c), min(max(float(t), .1), MAX_TIMEOUT)) for n, c, t in before] + [("", command, self.timeout)]
+        self.step = 0
+        self.failed_step = ""
+        self.env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
         self.trace_file: Path | None = None
-        self._snap, self._snap_at = None, 0
-        traced = trace_argv(command) if trace else None
-        if traced:
+        self.native_sites = native
+        self._snap, self._snap_at, self._final = None, 0, None
+        self._tmp: Path | None = None
+        if (trace and trace_argv(command)) or native is not None:
             # 進み具合は一時ファイルでやり取りする。ポートは開かない
             self._tmp = Path(tempfile.mkdtemp(prefix="code-intake-trace-"))
-            self.trace_file = self._tmp / "trace.json"
-            env.update({"CODE_INTAKE_ROOT": str(cwd), "CODE_INTAKE_TRACE": str(self.trace_file), "FORCE_COLOR": "0",
-                        "CODE_INTAKE_COUNT": "1"})   # どの処理が動いたかを確実に残すため、回数を数える
-            argv = traced
-        try:
-            self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kw)
-        except FileNotFoundError:
-            name = argv_of(command)[0] if sys.platform != "win32" else command.split()[0]
-            raise IntakeError(f"「{name}」が見つかりません。このPCに入っているか、名前が正しいかを確かめてください。", "command") from None
-        except (OSError, ValueError) as e:
-            raise IntakeError(f"コマンドを起動できません: {e}", "command") from None
-        self._reader = threading.Thread(target=self._read, daemon=True)
-        self._reader.start()
-        self.thread = threading.Thread(target=self._watch, daemon=True)
+            if trace and trace_argv(command):
+                self.trace_file = self._tmp / "trace.json"
+        self.proc = self._spawn(0)
+        self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
-    def _read(self):
-        fd = self.proc.stdout.fileno()
+    @property
+    def traced(self) -> bool:
+        return bool(self.trace_file) or self.native_sites is not None
+
+    def _spawn(self, i: int):
+        name, command, _ = self.steps[i]
+        argv, env = argv_of(command), dict(self.env)
+        if i == len(self.steps) - 1:
+            if self.trace_file:
+                env.update({"CODE_INTAKE_ROOT": str(self.cwd), "CODE_INTAKE_TRACE": str(self.trace_file), "FORCE_COLOR": "0",
+                            "CODE_INTAKE_COUNT": "1"})   # どの処理が動いたかを確実に残すため、回数を数える
+                argv = trace_argv(command)
+            if self.native_sites is not None:
+                env["CODE_INTAKE_TRACE_DIR"] = str(self._tmp)
+        if len(self.steps) > 1:
+            with self.lock:
+                self.log += f"{'' if i == 0 else chr(10)}▶ {name or '本番'}: {command}\n".encode("utf-8")
+        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} \
+            if sys.platform == "win32" else {"start_new_session": True}
+        try:
+            return subprocess.Popen(argv, cwd=self.cwd, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kw)
+        except FileNotFoundError:
+            exe = argv_of(command)[0] if sys.platform != "win32" else command.split()[0]
+            raise IntakeError(f"「{exe}」が見つかりません。このPCに入っているか、名前が正しいかを確かめてください。", "command") from None
+        except (OSError, ValueError) as e:
+            raise IntakeError(f"コマンドを起動できません: {e}", "command") from None
+
+    def _read(self, proc):
+        fd = proc.stdout.fileno()
         while True:
             try:
                 chunk = os.read(fd, 1 << 16)
@@ -166,28 +191,49 @@ class Job:
                     del self.log[:len(self.log) - MAX_LOG]
                     self.dropped = True
 
-    def _watch(self):
+    def _run(self):
         status = None
-        while self.proc.poll() is None:
+        for i in range(len(self.steps)):
+            if i:
+                try:
+                    self.proc = self._spawn(i)
+                except IntakeError as e:
+                    with self.lock:
+                        self.log += f"{e}\n".encode("utf-8")
+                    self.code, status = None, "failed"
+                    break
+            self.step = i
+            status = self._wait(self.proc, self.steps[i][2])
+            if status or self.code != 0:
+                if i < len(self.steps) - 1:
+                    self.failed_step = self.steps[i][0]
+                break
+        self.seconds = time.monotonic() - self.started
+        if self._tmp:
+            self._final = self.trace()    # 最後の状況を読んでから、一時ファイルを片付ける
+            shutil.rmtree(self._tmp, ignore_errors=True)
+        self.status = status or ("ok" if self.code == 0 else "failed")
+
+    def _wait(self, proc, limit: float):
+        status, began = None, time.monotonic()
+        reader = threading.Thread(target=self._read, args=(proc,), daemon=True)
+        reader.start()
+        while proc.poll() is None:
             if self._stop.wait(.05):
                 status = "stopped"
-            elif time.monotonic() - self.started > self.timeout:
+            elif time.monotonic() - began > limit:
                 status = "timeout"
             if status:
                 self._kill()
                 break
-        self.code = self.proc.wait()
-        self._reader.join(1)
-        if self._reader.is_alive():   # 残った子プロセスが出力をつかんでいる
+        self.code = proc.wait()
+        reader.join(1)
+        if reader.is_alive():   # 残った子プロセスが出力をつかんでいる
             self._kill()
-            self._reader.join(1)
-        if not self._reader.is_alive():
-            self.proc.stdout.close()
-        self.seconds = time.monotonic() - self.started
-        if self.trace_file:
-            self.trace()                  # 最後の状況を読んでから、一時ファイルを片付ける
-            shutil.rmtree(self._tmp, ignore_errors=True)
-        self.status = status or ("ok" if self.code == 0 else "failed")
+            reader.join(1)
+        if not reader.is_alive():
+            proc.stdout.close()
+        return status
 
     def _kill(self):
         if sys.platform == "win32":
@@ -206,27 +252,35 @@ class Job:
 
     def trace(self) -> dict | None:
         """トレーサが書き出した最新の状況。書き換え中や壊れたものは読み飛ばす。"""
+        if self._final is not None or not self._tmp:
+            return self._final
         f = self.trace_file
-        if not f:
-            return None
-        try:
-            at = f.stat().st_mtime_ns
-            if at != self._snap_at:
-                snap = json.loads(f.read_text("utf-8"))
-                if isinstance(snap, dict) and isinstance(snap.get("fn"), list):
-                    self._snap, self._snap_at = snap, at
-        except (OSError, ValueError):
-            pass
-        return self._snap
+        if f:
+            try:
+                at = f.stat().st_mtime_ns
+                if at != self._snap_at:
+                    snap = json.loads(f.read_text("utf-8"))
+                    if isinstance(snap, dict) and isinstance(snap.get("fn"), list):
+                        self._snap, self._snap_at = snap, at
+            except (OSError, ValueError):
+                pass
+        if self.native_sites is None:
+            return self._snap
+        from .native import merge
+        return merge(self._snap, self._tmp, self.native_sites)
 
     def to_dict(self) -> dict:
         with self.lock:
             text = decode_log(bytes(self.log))
         running = self.status == "running"
-        return {"job": self.id, "command": self.command, "status": self.status, "code": self.code,
-                "log": ("(前半は省略)\n" if self.dropped else "") + text,
-                "seconds": round(time.monotonic() - self.started if running else self.seconds, 2),
-                "traced": bool(self.trace_file), "stack": (self.trace() or {}).get("stack", []) if running else []}
+        d = {"job": self.id, "command": self.command, "status": self.status, "code": self.code,
+             "log": ("(前半は省略)\n" if self.dropped else "") + text,
+             "seconds": round(time.monotonic() - self.started if running else self.seconds, 2),
+             "traced": self.traced, "stack": (self.trace() or {}).get("stack", []) if running else []}
+        if len(self.steps) > 1:
+            d["step"] = self.steps[self.step][0] or "本番"
+            d["failed_step"] = self.failed_step
+        return d
 
 
 _FRAMES = [re.compile(x, re.M) for x in (

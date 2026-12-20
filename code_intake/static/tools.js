@@ -154,7 +154,7 @@ async function verifyTab() {
   async function draw() {
     list.replaceChildren(items.length ? h("table", {cls: "list"}, h("tbody", {}, items.map(c => h("tr", {}, h("td", {}, c.name),
       h("td", {}, h("code", {cls: "mono"}, c.command)), h("td", {cls: "sub"}, `${c.timeout}秒まで`),
-      h("td", {}, h("div", {cls: "row", css: {margin: "0"}}, act("実行", out, () => run(c.name), "primary"), act("登録を消す", out, () => save(items.filter(x => x !== c)), "quiet")))))))
+      h("td", {}, h("div", {cls: "row", css: {margin: "0"}}, act("実行", out, () => start(c.name), "primary"), act("登録を消す", out, () => save(items.filter(x => x !== c)), "quiet")))))))
       : h("p", {cls: "sub"}, "まだ登録がありません。下の候補から選ぶか、コマンドを入れて登録してください。"));
     const more = (await api("suggest_commands", {project: state.project})).items;
     offer.replaceChildren(more.length ? h("table", {cls: "list"}, h("tbody", {}, more.map(c => h("tr", {}, h("td", {}, c.name, h("div", {cls: "sub"}, `${c.lang}・${c.why}`)), h("td", {}, h("code", {cls: "mono"}, c.command)),
@@ -162,24 +162,50 @@ async function verifyTab() {
   }
   const record = h("input", {type: "checkbox", checked: verifyTrace.on, onchange: () => { verifyTrace.on = record.checked; }});
   const word = {running: "実行中", ok: "成功", failed: "失敗", timeout: "時間切れで停止", stopped: "中止"};
-  async function run(n) {
-    let j = await api("run", {project: state.project, name: n, trace: record.checked});
+  // C++ / Rust を含むときは、記録用の写しで先に動かすビルドを選んでもらう
+  async function start(n) {
+    if (!record.checked) return run(n, false, null);
+    const plan = await api("trace_plan", {project: state.project, name: n});
+    if (!plan.native.cpp && !plan.native.rust) return run(n, true, null);
+    const langs = [plan.native.cpp ? "C++" : "", plan.native.rust ? "Rust" : ""].filter(Boolean).join("・");
+    const picks = plan.candidates.map(c => ({c, box: h("input", {type: "checkbox", checked: plan.before.includes(c.name)})}));
+    const pane = h("div");
+    runArea.replaceChildren(h("section", {cls: "card"}, h("h2", {}, `${langs}の処理も記録しますか`),
+      h("p", {cls: "sub"}, `${langs}は、記録用の写しに計測の1行ずつを入れて、ビルドし直してから動かします。元のプロジェクトのファイルは変わりません。`),
+      plan.self_build ? h("p", {cls: "sub"}, "このコマンドはビルドから実行までを行うので、先に動かすものは選ばなくてもかまいません。") : null,
+      h("h3", {}, "先に動かすコマンド(上から順に)"),
+      picks.length ? h("div", {}, picks.map(p => h("label", {cls: "check"}, p.box, h("span", {css: {"min-width": "0"}}, p.c.name, " ", h("code", {cls: "mono sub", css: {"overflow-wrap": "anywhere"}}, p.c.command), p.c.build ? h("span", {cls: "sub"}, " ビルドらしいもの") : null))))
+        : h("p", {cls: "sub"}, "ほかに登録したコマンドがありません。ビルドが要るときは、先にビルドのコマンドを登録してください。"),
+      box("note", `記録用の写し: ${plan.copy}\n結果のファイル(CSVなど)は、写しの中にできます。`),
+      h("div", {cls: "row"}, h("button", {cls: "primary", onclick: () => run(n, true, picks.filter(p => p.box.checked).map(p => p.c.name))}, "ビルドしてから記録して実行"),
+        h("button", {onclick: () => run(n, true, null)}, `${langs}は記録せずに実行`)), pane));
+    runArea.scrollIntoView({block: "nearest"});
+  }
+  async function run(n, trace, before) {
+    let j;
+    try { j = await api("run", {project: state.project, name: n, trace, native: !!before, before: before || []}); }
+    catch (e) { runArea.replaceChildren(h("section", {cls: "card"}, box("error", e.message))); return; }
     const log = h("pre", {tabIndex: 0}), head = h("div"), err = h("div"), msg = h("div"), now = h("div");
     const stop = act("中止", err, async () => { await api("stop", {job: j.job}); });
     runArea.replaceChildren(h("section", {cls: "card"}, head, now, stop, err, log, msg));
     runArea.scrollIntoView({block: "nearest"});
-    const paint = () => { head.replaceChildren(h("div", {cls: j.status === "ok" ? "okbox" : j.status === "running" ? "note" : "error"}, `${n}: ${word[j.status]}(${j.seconds}秒${j.code === null ? "" : `、終了コード${j.code}`})`));
+    const paint = () => { head.replaceChildren(h("div", {cls: j.status === "ok" ? "okbox" : j.status === "running" ? "note" : "error"}, `${n}${j.step && j.status === "running" ? `(${j.step})` : ""}: ${word[j.status]}(${j.seconds}秒${j.code === null ? "" : `、終了コード${j.code}`})`));
       log.textContent = j.log || "(出力なし)";
       // いま動いている処理を、外側から順に
       now.replaceChildren(j.status === "running" && j.now && j.now.length ? h("div", {cls: "note"}, "いま動いている処理: ",
         j.now.map((x, i) => [i ? " → " : "", h("b", {}, title(x))])) : ""); };
     paint();
+    const copied = j.copy;
     while (j.status === "running") { await new Promise(r => setTimeout(r, 400)); j = await api("job", {job: j.job}); paint(); log.scrollTop = log.scrollHeight; }
     stop.hidden = true;
+    j.copy = copied;
     changedProject();
     if (j.traced) msg.append(h("div", {cls: "row"}, h("button", {cls: j.status === "ok" ? "primary" : "", onclick: () => go("flow")}, "流れの画面で、実際に動いた処理を見る"),
       h("span", {cls: "sub"}, "どの処理が何回動き、どこで止まったかを、流れに重ねて表示します。")));
-    else if (record.checked) msg.append(h("p", {cls: "sub"}, "このコマンドは、どの処理が動いたかを記録できない種類です(記録できるのは、Pythonのファイルやモジュールと、Node.jsのファイル)。出力だけを表示しました。"));
+    else if (trace) msg.append(h("p", {cls: "sub"}, "このコマンドは、どの処理が動いたかを記録できない種類です(記録できるのは、Pythonのファイルやモジュール、Node.jsのファイル、記録用の写しでビルドした C++ と Rust)。出力だけを表示しました。"));
+    if (before && j.failed_step) msg.prepend(box("error", `記録用の写しで「${j.failed_step}」に失敗しました。計測を入れたことで通らなくなった可能性もあります。`),
+      h("div", {cls: "row"}, h("button", {onclick: () => run(n, true, null)}, "C++・Rustは記録せずに実行")));
+    if (before) msg.append(h("p", {cls: "sub"}, `この実行は記録用の写し(${j.copy ? j.copy.dest : "ツールの作業フォルダ"})の中で行いました。結果のファイルは写しの中にあります。`));
     if (j.status !== "ok") msg.prepend(act("Copilotに直してもらう文を作る", err, async () => {
       const area = h("textarea", {"aria-label": "AIに渡す文面"}); area.value = (await api("ai_message", {job: j.job})).text;
       msg.replaceChildren(box("warn", "エラーの内容と、関係するコードを含みます。社外に出してよいかを確かめてから貼ってください。"), area,
@@ -194,7 +220,7 @@ async function verifyTab() {
           : box("okbox", `${r.count}個のファイルに問題は見つかりませんでした。`));
       }, "primary"), syn),
     h("section", {cls: "card"}, h("h2", {}, "動かして確かめる"), h("p", {cls: "sub"}, "登録したコマンドだけを、「実行」を押したときに動かします。計算結果が正しいかは、答えの分かっているケースで確かめてください。"),
-      h("label", {cls: "check"}, record, h("span", {}, "どの処理が動いたかも記録する ", h("span", {cls: "sub"}, "(Python と Node.js のプログラム。記録のぶん、少し遅くなることがあります)"))),
+      h("label", {cls: "check"}, record, h("span", {}, "どの処理が動いたかも記録する ", h("span", {cls: "sub"}, "(Python・Node.js・C++・Rust のプログラム。記録のぶん、少し遅くなることがあります)"))),
       list, out, h("h3", {css: {"margin-top": "16px"}}, "このプロジェクトで使えそうなもの"), offer,
       h("details", {css: {"margin-top": "10px"}}, h("summary", {}, "自分でコマンドを書く"), h("p", {cls: "sub"}, "{python} は、このツールを動かしているPythonに置き換わります。"),
         h("div", {cls: "row"}, name, cmd, limit, h("span", {cls: "sub"}, "秒まで"), act("登録する", out, async () => {

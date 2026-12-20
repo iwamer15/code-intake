@@ -524,7 +524,9 @@ class Project:
                 continue
             path, line, name, calls, ms, own = row[:6]
             fid = ""
-            if name == "<module>":
+            if len(row) >= 7 and row[6] == "native":     # C++ / Rust は差し込んだ位置(関数の開始行)で決まる
+                fid = next((fid for fid, f in by_path.get(path, []) if f.start == line and f.key != TOP), "")
+            elif name == "<module>":
                 fid = f"{path}#{TOP}" if f"{path}#{TOP}" in self.funcs else ""
                 if snap.get("main") == path and f"{path}#__main__" in self.funcs:
                     add(f"{path}#__main__", 1, ms, 0)

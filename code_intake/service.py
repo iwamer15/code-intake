@@ -17,7 +17,7 @@ from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import agent, ask, callers, explain, extract, flow, launch, llm, optimize, planner, verify, zipintake
+from . import agent, ask, native, callers, explain, extract, flow, launch, llm, optimize, planner, verify, zipintake
 from .errors import IntakeError
 from .matching import flatten
 from .paths import SKIP_DIRS, iter_files, project_root, rel_of, safe_path
@@ -27,6 +27,13 @@ from .textio import TextDoc, sha256, split_text
 
 MAX_SOURCE = 2_000_000
 SHELL = ("bash", "sh", "shell", "console", "powershell", "ps1", "cmd", "bat", "batch", "terminal", "text", "plaintext")
+
+
+# 記録用の写しで先に動かす、ビルドらしいコマンド
+_BUILD = re.compile(r"(?:^|[\s/\\])(?:cmake|make|mingw32-make|nmake|ninja|msbuild|devenv|cl|g\+\+|gcc|clang\+\+|clang|meson)(?:\.exe)?\b"
+                    r"|\bcargo\s+build\b|\bbuild\.(?:bat|cmd|sh)\b", re.I)
+# それだけでビルドから実行まで行うもの
+_SELF_BUILD = re.compile(r"\bcargo\s+(?:run|test|bench)\b", re.I)
 
 
 class Service:
@@ -501,19 +508,52 @@ class Service:
             raise IntakeError("登録されていないコマンドです。", "command")
         return c
 
-    def run(self, project: str, name: str, trace: bool = False) -> dict:
-        """利用者が登録したコマンドだけを、明示の操作で実行する。trace なら、どの処理が動いたかも記録する。"""
+    def trace_plan(self, project: str, name: str) -> dict:
+        """C++ / Rust を記録するときの段取り。先に動かすビルドの候補と、前回選んだもの。"""
         root = project_root(project)
         c = self.command(root, name)
+        found = native.has_native(root)
+        items = [x for x in self.commands(str(root)) if x["name"] != name]
+        kept = self.store.get(f"trace_before:{root}", {}).get(name)
+        guess = [x["name"] for x in items if _BUILD.search(x["command"]) or "ビルド" in x["name"]]
+        return {"native": found, "self_build": bool(_SELF_BUILD.search(c["command"])),
+                "candidates": [{"name": x["name"], "command": x["command"], "build": x["name"] in guess} for x in items],
+                "before": [n for n in kept if any(x["name"] == n for x in items)] if kept is not None
+                else ([] if _SELF_BUILD.search(c["command"]) else guess),
+                "copy": str(native.copy_root(self.store.home, root))}
+
+    def run(self, project: str, name: str, trace: bool = False, before: list | None = None, record_native: bool = False) -> dict:
+        """利用者が登録したコマンドだけを、明示の操作で実行する。trace なら、どの処理が動いたかも記録する。
+        record_native なら、記録用の写しに C++ / Rust の計測を入れ、before のコマンドでビルドしてから写しの中で動かす。"""
+        root = project_root(project)
+        c = self.command(root, name)
+        steps, cwd, sites, info = [], root, None, None
+        if record_native:
+            for n in before or []:
+                b = self.command(root, n)
+                steps.append((b["name"], b["command"], b["timeout"]))
+            saved = self.store.get(f"trace_before:{root}", {})
+            saved[name] = [s[0] for s in steps]
+            self.store.put(f"trace_before:{root}", saved)
         with self.lock:
             if any(j.status == "running" and r == root for r, j in self.jobs.values()):
                 raise IntakeError("ほかの検証を実行中です。", "busy")
-            job = verify.Job(c["command"], root, c["timeout"], trace)
-            job.name = c["name"]
+            if record_native:
+                cwd = native.copy_root(self.store.home, root)
+                try:
+                    info = native.sync(root, cwd)
+                except OSError as e:
+                    raise IntakeError(f"記録用の写しを作れません: {e}", "trace") from None
+                sites = native.load_sites(cwd)
+            job = verify.Job(c["command"], cwd, c["timeout"], trace or record_native, steps, sites)
+            job.name, job.copy = c["name"], (str(cwd) if record_native else "")
             self.jobs[job.id] = (root, job)
             while len(self.jobs) > 20:
                 self.jobs.popitem(last=False)
-        return job.to_dict()
+        d = job.to_dict()
+        if info:
+            d["copy"] = info
+        return d
 
     def _job(self, jid: str):
         if jid not in self.jobs:
@@ -527,12 +567,13 @@ class Service:
             snap = job.trace()
             if snap:      # 最後の実行の記録として残す。流れの画面で重ねて表示する
                 self.store.put(f"trace:{root}", {"name": job.name, "status": d["status"], "seconds": d["seconds"],
-                                                  "at": time.time(), "snap": snap})
+                                                  "at": time.time(), "snap": snap, "copy": job.copy})
             job.saved = True
         if d["stack"]:    # いま動いている処理を、流れの画面と同じ言葉で示す
             p = self.projects.get(root)
             if p:
-                d["now"] = p.overlay({"fn": [[r[0], r[1], r[2], 1, 0, 0] for r in d["stack"] if len(r) >= 3]})["funcs"]
+                d["now"] = p.overlay({"fn": [[r[0], r[1], r[2], 1, 0, 0] + (["native"] if len(r) > 4 else [])
+                                             for r in d["stack"] if len(r) >= 3]})["funcs"]
                 d["now"] = [{"id": k, **p.brief(k)} for k in d["now"]]
         return d
 
@@ -547,7 +588,7 @@ class Service:
         changed = [u.path for u in p.units.values() if (root / u.path).exists() and (root / u.path).stat().st_mtime > rec["at"]]
         exc = rec["snap"].get("exc")
         return {"run": {"name": rec["name"], "status": rec["status"], "seconds": rec["seconds"], "at": rec["at"], "lang": rec["snap"].get("lang"),
-                        "changed": changed[:20], "error": exc, **o}}
+                        "changed": changed[:20], "error": exc, "copy": rec.get("copy", ""), **o}}
 
     def forget_run(self, project: str) -> dict:
         self.store.put(f"trace:{project_root(project)}", None)
