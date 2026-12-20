@@ -91,6 +91,15 @@ function marked(a, b, side) {
   return mid && i + j > s.length * .3 ? [s.slice(0, i), h("mark", {}, mid), s.slice(s.length - j)] : [s];
 }
 function diffTable(rows) {
+  // 幅が狭いときは左右に並べず、今の行(−)と反映後の行(+)を上下に並べる
+  if (matchMedia("(max-width: 900px)").matches) {
+    const line = (cls, a, b, sign, text) => h("tr", {cls}, h("td", {cls: "no"}, a ?? ""), h("td", {cls: "no"}, b ?? ""), h("td", {cls: "sg"}, sign), h("td", {}, text));
+    const body = rows.flatMap(([t, a, old, b, now]) => t === "skip" ? [h("tr", {cls: "skip"}, h("td", {colSpan: 4}, old))]
+      : t === "equal" ? [line("", a, b, "", old)]
+      : [a !== null ? line("o x", a, null, "−", t === "replace" ? marked(old, now, "old") : old) : null, b !== null ? line("n x", null, b, "+", t === "replace" ? marked(old, now, "new") : now) : null].filter(Boolean));
+    return h("div", {cls: "diffwrap", tabIndex: 0, role: "region", "aria-label": "コードの違い。−が今、+が反映後"}, h("table", {cls: "diff one"},
+      h("colgroup", {}, h("col", {cls: "no"}), h("col", {cls: "no"}), h("col", {cls: "sg"}), h("col")), h("tbody", {}, body)));
+  }
   const body = rows.map(([t, a, old, b, now]) => t === "skip"
     ? h("tr", {cls: "skip"}, h("td", {colSpan: 4}, old))
     : h("tr", {}, h("td", {cls: "no"}, a ?? ""), h("td", {cls: "old" + (t === "equal" || a === null ? "" : " x")}, t === "replace" ? marked(old, now, "old") : old),

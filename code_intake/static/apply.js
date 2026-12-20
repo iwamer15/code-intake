@@ -116,7 +116,7 @@ function applyTab() {
       const list = files.map((f, i) => {
         const its = f.plan ? f.plan.items.filter(x => x.status !== "same") : [];
         const n = f.plan ? waiting(f, i).length : 1;
-        return h("button", {cls: "pick" + (i === current ? " on" : ""), "aria-current": i === current ? "true" : null, onclick: () => { current = i; drawLeft(); drawRight(); }},
+        return h("button", {cls: "pick" + (i === current ? " on" : ""), "aria-current": i === current ? "true" : null, onclick: () => { current = i; drawLeft(); drawRight(); if (matchMedia("(max-width: 900px)").matches) right.scrollIntoView({block: "start", behavior: "smooth"}); }},
           h("div", {cls: "t"}, dot(f.parts[0]?.b.label), " ", f.path || "置き場所が決まっていません"),
           h("div", {cls: "sub"}, f.error ? "読み取りで止まっています" : f.plan && !its.length ? "今の内容と同じ" : its.slice(0, 4).map(x => x.label).join("、") + (its.length > 4 ? ` ほか${its.length - 4}` : "")),
           n ? h("span", {cls: "tag todo"}, f.plan ? `選ぶところ ${n}` : "確認が必要") : h("span", {cls: "tag good"}, f.plan && !f.plan.exists ? "新しいファイル" : its.length ? "準備できました" : "変更なし"));
@@ -155,7 +155,7 @@ function applyTab() {
           body.append(impact(here));
         } else if (!open.length && !result) body.append(busy("処理の違いを読み取っています…"));
       }
-      right.replaceChildren(h("div", {cls: "head"}, h("h2", {}, f.path || "置き場所を選ぶ"), h("div", {cls: "sub"}, f.plan ? `${f.plan.language || "その他"}・${f.plan.exists ? "今あるファイル" : "新しく作るファイル"}・${f.plan.encoding} / ${f.plan.newline}` : "")), body);
+      right.replaceChildren(h("div", {cls: "head"}, h("button", {cls: "quiet uplist", onclick: () => left.scrollIntoView({block: "start", behavior: "smooth"})}, "↑ ファイルの一覧と反映のボタンへ"), h("h2", {}, f.path || "置き場所を選ぶ"), h("div", {cls: "sub"}, f.plan ? `${f.plan.language || "その他"}・${f.plan.exists ? "今あるファイル" : "新しく作るファイル"}・${f.plan.encoding} / ${f.plan.newline}` : "")), body);
       if (soft) body.scrollTop = top;
     }
     /* 置き場所のファイルと、照合のしかた */

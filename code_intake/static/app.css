@@ -56,10 +56,14 @@ input.wide{width:min(520px,100%)}
 pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:420px;font:12.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;tab-size:4}
 summary{cursor:pointer}
 table.list{border-collapse:collapse;width:100%}
+table.list td button{white-space:nowrap}
+label.check{display:flex;gap:8px;align-items:baseline;margin:8px 0}
+label.check input{flex:none;position:relative;top:2px}
 table.list td,table.list th{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .drop{outline:2px dashed var(--accent);outline-offset:4px}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.seg button{border:0;border-radius:0;border-right:1px solid var(--line)}
+.seg{flex-wrap:wrap;max-width:100%}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--line);white-space:nowrap}
 .seg button:last-child{border-right:0}
 .busy{color:var(--sub);padding:20px}
 .dirs{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:4px}
@@ -77,6 +81,12 @@ table.diff td.no{color:var(--sub);text-align:right;user-select:none;padding:0 6p
 table.diff td.old.x{background:var(--del)}
 table.diff td.new.x{background:var(--add)}
 table.diff td mark{color:inherit;background:none;text-decoration:underline 2px;text-underline-offset:3px;text-decoration-color:var(--ink)}
+table.diff.one{min-width:0}
+table.diff col.sg{width:18px}
+table.diff.one td.sg{padding:0;text-align:center;color:var(--sub);user-select:none}
+table.diff.one tr.o.x td:not(.no){background:var(--del)}
+table.diff.one tr.n.x td:not(.no){background:var(--add)}
+.uplist{display:none;padding:0;margin-bottom:4px;font-size:13px}
 table.diff tr.skip td{color:var(--sub);text-align:center;border-block:1px solid var(--line)}
 
 /* 3つの区画 */
@@ -100,6 +110,10 @@ table.diff tr.skip td{color:var(--sub);text-align:center;border-block:1px solid 
 .group:first-child{margin-top:0}
 
 /* 処理の順番 */
+.facts{margin-bottom:12px}
+.facts>summary{padding:4px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.facts[open]>summary .sub{display:none}
+.facts>.stages{margin:6px 0 0}
 .stages{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:14px}
 .stages>details{background:var(--panel);min-width:0;flex:1 1 150px}
 .stages>details[open]{flex-basis:100%;padding-bottom:10px}
@@ -152,7 +166,7 @@ table.diff tr.skip td{color:var(--sub);text-align:center;border-block:1px solid 
 .step .go{margin-left:6px;font-size:13px}
 
 /* 図 */
-.map{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:6px;background:var(--code)}
+.map{overflow:auto;max-height:max(320px,calc(100vh - 290px));border:1px solid var(--line);border-radius:6px;background:var(--code)}
 .map svg{display:block}
 .map .box rect{fill:var(--panel);stroke:var(--line);stroke-width:1}
 .map .box:hover rect.bg,.map .box:focus-visible rect.bg{stroke:var(--accent)}
@@ -177,7 +191,86 @@ table.diff tr.skip td{color:var(--sub);text-align:center;border-block:1px solid 
 .bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .change{border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin:10px 0}
 
-@media(max-width:1150px){.panes.three{grid-template-columns:230px minmax(0,1fr);height:auto}.panes.three>.pane:nth-child(3){grid-column:1/-1;max-height:none}.panes.three>.pane{max-height:75vh}}
-@media(max-width:760px){#shell{flex-direction:column}#tabs{width:auto;flex-direction:row;border-right:0;border-bottom:1px solid var(--line);padding:6px 10px}#tabs hr{display:none}#tabs button{white-space:nowrap}
-main{padding:12px}.panes.three,.panes.two,.panes.half{grid-template-columns:minmax(0,1fr);height:auto}.pane{max-height:none!important}}
+/* 流れを見る: 幅に応じた区画の切り替え */
+.flowwrap{display:flex;flex-direction:column;gap:10px;height:100%;min-height:0}
+.flowwrap>.panes{flex:1}
+.panenav{display:none}
+.pane>.foot.row{margin:0}
+.backto{display:none}
+#tabs .more{display:none}
+
+/* ノートPC(幅1280前後): 左右を少し細く */
+@media(max-width:1360px),(max-height:800px){
+.stages>details{flex:1 1 40%}
+.stages summary{padding:5px 24px 5px 10px;font-size:14px;line-height:1.45}
+.stages summary b{font-size:12px}
+.stages summary::after{top:12px}
+.pane>.head{padding:8px 12px}
+.pane>.body{padding:10px 12px}
+}
+@media(max-width:1360px){#tabs{width:156px}.panes.three{grid-template-columns:230px minmax(0,1fr) minmax(300px,380px)}main{padding:14px 16px}}
+
+/* 画面の半分〜小さめのノートPC: 作業の切り替えを上に。流れは「順番+中身」の2列、始まりは重ねて開く */
+@media(max-width:1100px){
+#shell{flex-direction:column}
+#tabs{width:auto;flex-direction:row;align-items:center;gap:4px;border-right:0;border-bottom:1px solid var(--line);padding:6px 12px;overflow:visible}
+#tabs hr{display:none}
+#tabs button{white-space:nowrap;padding:6px 10px}
+main{padding:12px 14px}
+.panes{min-height:0}
+.panes.three{grid-template-columns:minmax(0,1fr) minmax(280px,40%);position:relative;height:100%}
+.panes.three>.pane:first-child{position:absolute;z-index:5;top:0;bottom:0;left:0;width:min(360px,90%);box-shadow:0 8px 28px rgba(0,0,0,.22);display:none}
+.panes.three[data-show=entry]>.pane:first-child{display:flex}
+.panes.three.wide{grid-template-rows:none;grid-template-columns:minmax(0,1fr) minmax(280px,40%)}
+.wideonly{display:none}
+.panenav{display:flex;gap:6px;flex:none}
+.panenav button{display:flex;gap:8px;align-items:baseline;min-width:0;max-width:100%;padding:5px 12px}
+.panenav .k{flex:none;font-weight:700;font-size:13px;color:var(--sub)}
+.panenav .v{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panenav button.on .k{color:var(--accent)}
+.panenav .p-story,.panenav .p-detail{display:none}
+.panenav .p-entry .v::after{content:" ▾";color:var(--sub)}
+}
+/* 画面の半分(幅900未満): 区画を1つずつ。上の帯で 始まり/順番/中身 を切り替える */
+@media(max-width:900px){
+.panes.three,.panes.three.wide{display:flex;flex-direction:column}
+.panes.three>.pane{display:none;flex:1}
+.panes.three>.pane:first-child{position:static;width:auto;box-shadow:none}
+.panes.three[data-show=entry]>.pane:nth-child(1),.panes.three[data-show=story]>.pane:nth-child(2),.panes.three[data-show=detail]>.pane:nth-child(3){display:flex}
+.panenav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.panenav .p-story,.panenav .p-detail{display:flex}
+.panenav button{flex-direction:column;gap:0;align-items:flex-start;line-height:1.35;padding:5px 10px}
+.panenav button.on{background:var(--accentbg);border-color:var(--accent)}
+.panenav .v{width:100%;font-size:13.5px;text-align:left}
+.panenav .p-entry .v::after{content:none}
+.story .rail{width:14px;margin-left:6px}
+.backto{display:inline-block}
+.uplist{display:inline-block}
+table.diff col.no{width:38px}
+.panes.two,.panes.half{grid-template-columns:minmax(0,1fr);height:auto}
+.panes.two>.pane,.panes.half>.pane{max-height:none}
+}
+/* 幅760未満: 履歴などは「その他」にまとめる */
+@media(max-width:760px){
+#tabs{padding:4px 8px;gap:2px}
+#tabs button{padding:6px 8px}
+#tabs button.extra{display:none}
+#tabs .more{display:block;position:relative;margin-left:auto}
+#tabs .more>summary{list-style:none;padding:6px 10px;border-radius:6px;white-space:nowrap;color:var(--ink)}
+#tabs .more>summary::-webkit-details-marker{display:none}
+#tabs .more>summary::after{content:" ▾";color:var(--sub)}
+#tabs .more.here>summary{background:var(--accentbg);color:var(--accent);font-weight:700}
+#tabs .more .menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:6px;display:grid;min-width:180px}
+#tabs .more .menu button{display:flex!important}
+main{padding:10px}
+header{padding:6px 10px;gap:10px}
+table.list,table.list tbody{display:block}
+table.list tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;border-bottom:1px solid var(--line);padding:7px 2px}
+table.list td,table.list th{display:block;border:0;padding:0;flex:1 1 auto;min-width:0}
+table.list td:first-child{flex-basis:100%}
+table.list td:last-child:has(button){flex:none;margin-left:auto}
+.card{padding:12px}
+}
+/* 幅600未満: 番号だけを残して作業名は短く */
+@media(max-width:600px){#tabs button.main .l{font-size:13.5px}#tabs .n{display:none}header strong{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

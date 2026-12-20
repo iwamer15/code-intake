@@ -194,7 +194,7 @@ async function verifyTab() {
           : box("okbox", `${r.count}個のファイルに問題は見つかりませんでした。`));
       }, "primary"), syn),
     h("section", {cls: "card"}, h("h2", {}, "動かして確かめる"), h("p", {cls: "sub"}, "登録したコマンドだけを、「実行」を押したときに動かします。計算結果が正しいかは、答えの分かっているケースで確かめてください。"),
-      h("label", {cls: "row"}, record, h("span", {}, "どの処理が動いたかも記録する ", h("span", {cls: "sub"}, "(Python と Node.js のプログラム。記録のぶん、少し遅くなることがあります)"))),
+      h("label", {cls: "check"}, record, h("span", {}, "どの処理が動いたかも記録する ", h("span", {cls: "sub"}, "(Python と Node.js のプログラム。記録のぶん、少し遅くなることがあります)"))),
       list, out, h("h3", {css: {"margin-top": "16px"}}, "このプロジェクトで使えそうなもの"), offer,
       h("details", {css: {"margin-top": "10px"}}, h("summary", {}, "自分でコマンドを書く"), h("p", {cls: "sub"}, "{python} は、このツールを動かしているPythonに置き換わります。"),
         h("div", {cls: "row"}, name, cmd, limit, h("span", {cls: "sub"}, "秒まで"), act("登録する", out, async () => {
