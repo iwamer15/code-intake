@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -15,6 +16,16 @@ from code_intake.store import Store
 
 SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "cae-demo"
 CXX = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+
+
+
+def cargo_works() -> bool:
+    """入っていても壊れていて動かないことがあるので、実際に呼んでみる。"""
+    try:
+        return all(subprocess.run([x, "--version"], capture_output=True, timeout=30).returncode == 0 for x in ("cargo", "rustc"))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
 
 CALC = """#include <stdexcept>
 #include <cstdio>
@@ -76,8 +87,18 @@ class Instrument(unittest.TestCase):
         lines = text.split("\n")
         self.assertEqual(lines[2], "fn convert(t: &str) -> String { let _ci_g = crate::ci_probe::enter(0);")
         self.assertEqual(lines[6], "const fn k() -> u32 { 3 }")
-        self.assertEqual(lines[12], '#[allow(warnings)] #[path = "../../.code-intake-probe/ci_probe_rs0.rs"] mod ci_probe;')
+        self.assertEqual(lines[12], '#[doc(hidden)] #[allow(warnings)] #[path = "../../.code-intake-probe/ci_probe_rs0.rs"] pub mod ci_probe;')
         self.assertEqual(native.instrument_rust("#![no_std]\nfn f() {}\n", "x.rs", 0)[1], [])
+
+    def test_Rustのexitの直前で書き出す(self):
+        src = ("use std::process::{self, exit};\nfn a() {\n    std::process::exit(if (1) > 0 { 2 } else { 3 })\n}\n"
+               "fn b() {\n    exit(1); // exit(9)\n    app.exit(4); println!(\"exit(5)\");\n}\n")
+        lines = native.instrument_rust(src, "x.rs", 0)[0].split("\n")
+        self.assertEqual(lines[2], "    std::process::exit(crate::ci_probe::at_exit(if (1) > 0 { 2 } else { 3 }))")
+        self.assertEqual(lines[5], "    exit(crate::ci_probe::at_exit(1)); // exit(9)")
+        self.assertEqual(lines[6], '    app.exit(4); println!("exit(5)");')
+        own = "fn exit(x: i32) {}\nfn b() {\n    exit(1);\n}\n"          # 自作の exit には触らない
+        self.assertNotIn("at_exit", native.instrument_rust(own, "x.rs", 0)[0])
 
     def test_写しは元を変えず_変わったものだけ書く(self):
         tmp = Path(tempfile.mkdtemp()).resolve()
@@ -180,6 +201,63 @@ class CppRun(unittest.TestCase):
         self.assertEqual(j["status"], "ok", j["log"])
         self.assertTrue((self.root / "calc").exists())                # 普段の実行は元の場所で行う
         self.assertFalse((self.tmp / "home" / "trace").exists())
+
+
+@unittest.skipUnless(cargo_works(), "動く Rust がない")
+class RustRun(unittest.TestCase):
+    def go(self, files, command="cargo run -q --offline"):
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = tmp / "p"
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, "utf-8")
+        before = digest(root)
+        svc, p = Service(Store(tmp / "home")), str(root)
+        svc.save_commands(p, [{"name": "x", "command": command, "timeout": 300}])
+        j = svc.run(p, "x", True, [], True)
+        while j["status"] == "running":
+            time.sleep(.05)
+            j = svc.job(j["job"])
+        self.assertEqual(digest(root), before)                       # 元のプロジェクトは変わらない
+        run = svc.flow_run(p)["run"]
+        self.assertIsNotNone(run, j["log"])
+        return j, run, {k: v["calls"] for k, v in run["funcs"].items()}
+
+    @staticmethod
+    def toml(name, more=""):
+        return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{more}'
+
+    def test_panicで止まった行を示す(self):
+        j, run, f = self.go({"Cargo.toml": self.toml("a"), "src/main.rs": "mod m;\nfn main() {\n    m::go(3);\n    m::go(0);\n}\n",
+                             "src/m.rs": "pub fn go(x: i32) -> i32 {\n    div(10, x) + 1\n}\nfn div(a: i32, b: i32) -> i32 {\n    a / b\n}\n"})
+        self.assertEqual(j["status"], "failed")
+        self.assertEqual((f["src/m.rs#go"], f["src/m.rs#div"], run["error_at"]), (2, 2, "src/m.rs#div"))
+        self.assertEqual(run["error"]["where"], ["src/m.rs", 5])
+
+    def test_libとbinの両方を_exitで終わっても数える(self):
+        j, _, f = self.go({"Cargo.toml": self.toml("my-calc"), "src/lib.rs": "#![deny(missing_docs)]\n//! x\n/// x\npub fn calc(x: u64) -> u64 {\n    x + 1\n}\n",
+                           "src/main.rs": "fn main() {\n    for i in 0..5000 {\n        my_calc::calc(i);\n    }\n    std::process::exit(3);\n}\n"})
+        self.assertEqual(j["code"], 3, j["log"])
+        self.assertEqual((f["src/lib.rs#calc"], f["src/main.rs#main"]), (5000, 1))
+
+    def test_受け止めたpanicは止まった場所にしない(self):
+        j, run, f = self.go({"Cargo.toml": self.toml("t", '[[bin]]\nname = "tool"\npath = "src/tool.rs"\n'),
+                             "src/tool.rs": "fn bad() {\n    panic!(\"x\");\n}\nfn main() {\n    let _ = std::panic::catch_unwind(bad);\n}\n"})
+        self.assertEqual((j["status"], run["error_at"], run["error"]), ("ok", "", None), j["log"])
+        self.assertEqual(f["src/tool.rs#bad"], 1)
+
+    def test_cargo_testとスレッドの記録(self):
+        _, _, f = self.go({"Cargo.toml": self.toml("e"), "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n#[cfg(test)]\nmod tests {\n"
+                           "    #[test]\n    fn t1() {\n        let h: Vec<_> = (0..4).map(|_| std::thread::spawn(|| for i in 0..1000 { super::add(i, 1); })).collect();\n"
+                           "        for x in h { x.join().unwrap(); }\n    }\n}\n"}, "cargo test -q --offline")
+        self.assertEqual(f["src/lib.rs#add"], 4000)
+
+    def test_サンプルを記録する(self):
+        files = {f"converter/{x}": (SAMPLE / "converter" / x).read_text("utf-8") for x in ("Cargo.toml", "src/main.rs", "src/units.rs")}
+        j, _, f = self.go({**files, "nodes.txt": "1000\n250\nabc\n"}, "cargo run -q --offline --manifest-path converter/Cargo.toml")
+        self.assertEqual(j["status"], "ok", j["log"])
+        self.assertEqual((f["converter/src/units.rs#mm_to_m"], f["converter/src/main.rs#convert"]), (2, 1))
 
 
 @unittest.skipUnless(CXX and shutil.which("cmake"), "cmake がない")

@@ -22,9 +22,20 @@ static WRITING: AtomicBool = AtomicBool::new(false);
 static PATH: Mutex<String> = Mutex::new(String::new());
 static EXC: Mutex<String> = Mutex::new(String::new());
 static START: AtomicU64 = AtomicU64::new(0);
+static ENDS: AtomicU64 = AtomicU64::new(0);
+static DONE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    static STACK: RefCell<Vec<(usize, u64)>> = RefCell::new(Vec::new());
+    static STACK: RefCell<Stack> = RefCell::new(Stack(Vec::new()));
+}
+
+// 重なっている処理。スレッドが終わるときに、最後の回数を書き出す
+struct Stack(Vec<(usize, u64)>);
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        write(false, true);
+    }
 }
 
 fn now_ms() -> u64 {
@@ -45,10 +56,23 @@ fn text(s: &str) -> String {
     o
 }
 
-fn write(done: bool) {
-    if STATE.load(Ordering::Relaxed) != 1 || WRITING.swap(true, Ordering::Acquire) {
+// last: 取りこぼせない書き出し。ほかのスレッドが書いていれば、少し待つ
+fn write(done: bool, last: bool) {
+    if STATE.load(Ordering::Relaxed) != 1 {
         return;
     }
+    let mut tries = 0;
+    while WRITING.swap(true, Ordering::Acquire) {
+        tries += 1;
+        if !last || tries > 500 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if done {
+        DONE.store(true, Ordering::Relaxed);
+    }
+    let done = DONE.load(Ordering::Relaxed);
     let mut o = String::with_capacity(256);
     o.push_str(&format!("{{\"lang\":\"rust\",\"t\":{:.3},\"done\":{},\"fn\":[",
         now_ms().saturating_sub(START.load(Ordering::Relaxed)) as f64 / 1000.0, done));
@@ -64,7 +88,7 @@ fn write(done: bool) {
     }
     o.push_str("],\"stack\":[");
     if !done {
-        let ids: Vec<String> = STACK.try_with(|s| s.try_borrow().map(|v| v.iter().map(|x| x.0.to_string()).collect()).unwrap_or_default()).unwrap_or_default();
+        let ids: Vec<String> = STACK.try_with(|s| s.try_borrow().map(|v| v.0.iter().map(|x| x.0.to_string()).collect()).unwrap_or_default()).unwrap_or_default();
         o.push_str(&ids.join(","));
     }
     o.push(']');
@@ -111,15 +135,16 @@ fn enabled() -> bool {
                 } else {
                     String::new()
                 };
-                let site = STACK.try_with(|s| s.try_borrow().ok().and_then(|v| v.last().map(|x| x.0))).ok().flatten();
+                let site = STACK.try_with(|s| s.try_borrow().ok().and_then(|v| v.0.last().map(|x| x.0))).ok().flatten();
                 let (file, line) = info.location().map(|l| (l.file().to_string(), l.line())).unwrap_or_default();
                 if let Ok(mut e) = EXC.lock() {
-                    if e.is_empty() {
+                    // 受け止めて続けたpanicもあるので、最後のものを残す
+                    {
                         *e = format!("{{\"type\":\"panic\",\"msg\":{},\"file\":{},\"line\":{},\"site\":{}}}",
                             text(&msg), text(&file), line, site.map(|s| s.to_string()).unwrap_or_else(|| "null".to_string()));
                     }
                 }
-                write(false);
+                write(false, true);
                 prev(info);
             }));
         }
@@ -143,16 +168,32 @@ pub fn enter(id: usize) -> Guard {
     CALLS[id].fetch_add(1, Ordering::Relaxed);
     let outer = STACK
         .try_with(|s| {
-            let mut v = s.borrow_mut();
+            let mut v = match s.try_borrow_mut() {
+                Ok(v) => v,
+                Err(_) => return true,
+            };
+            let v = &mut v.0;
             let outer = !v.iter().any(|x| x.0 == id);
             v.push((id, 0));
             outer
         })
         .unwrap_or(true);
     if now_ms().saturating_sub(LAST.load(Ordering::Relaxed)) >= 300 {
-        write(false);
+        write(false, false);
     }
     Guard { id, on: true, outer, t0: Instant::now() }
+}
+
+// 最後の書き出し。同じ package の lib は別の計測を持つので、続けて書き出す
+pub fn finish() {
+    write(true, true);
+    /*__PEER__*/
+}
+
+// process::exit の直前に通る。値はそのまま返す
+pub fn at_exit(code: i32) -> i32 {
+    finish();
+    code
 }
 
 impl Drop for Guard {
@@ -163,7 +204,11 @@ impl Drop for Guard {
         let dt = self.t0.elapsed().as_nanos() as u64;
         let (child, empty) = STACK
             .try_with(|s| {
-                let mut v = s.borrow_mut();
+                let mut v = match s.try_borrow_mut() {
+                    Ok(v) => v,
+                    Err(_) => return (0, false),
+                };
+                let v = &mut v.0;
                 let child = v.pop().map(|x| x.1).unwrap_or(0);
                 if let Some(p) = v.last_mut() {
                     p.1 += dt;
@@ -176,9 +221,11 @@ impl Drop for Guard {
         }
         SELF_[self.id].fetch_add(dt.saturating_sub(child), Ordering::Relaxed);
         if empty && self.id == MAIN {
-            write(true);
-        } else if empty || now_ms().saturating_sub(LAST.load(Ordering::Relaxed)) >= 300 {
-            write(false);
+            finish();
+        } else if empty && ENDS.fetch_add(1, Ordering::Relaxed) < 100 {
+            write(false, true);          // 短い実行は、毎回書いて取りこぼさない
+        } else if now_ms().saturating_sub(LAST.load(Ordering::Relaxed)) >= if empty { 20 } else { 300 } {
+            write(false, false);
         }
     }
 }

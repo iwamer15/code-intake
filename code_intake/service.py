@@ -565,6 +565,8 @@ class Service:
         d = job.to_dict()
         if d["traced"] and d["status"] != "running" and not getattr(job, "saved", False):
             snap = job.trace()
+            if snap and d["status"] == "ok":
+                snap = {**snap, "exc": None}      # 正常に終わったなら、途中の panic は受け止められている
             if snap:      # 最後の実行の記録として残す。流れの画面で重ねて表示する
                 self.store.put(f"trace:{root}", {"name": job.name, "status": d["status"], "seconds": d["seconds"],
                                                   "at": time.time(), "snap": snap, "copy": job.copy})

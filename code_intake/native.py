@@ -29,6 +29,10 @@ MAX_SOURCE = 2_000_000
 _NAKED = re.compile(r"\bnaked\b")    # アセンブリだけを書く関数には、ほかの文を置けない
 _CONSTEXPR = re.compile(r"\b(?:constexpr|consteval)\b")
 _RUST_SKIP = re.compile(r"\b(?:const|async)\s+(?:unsafe\s+)?(?:extern\s+(?:\"[^\"]*\"\s*)?)?fn\b")
+_RUST_EXIT = re.compile(r"\bprocess\s*::\s*exit\s*\(")
+_RUST_BARE_EXIT = re.compile(r"(?<![\w.:])(?<!fn )exit\s*\(")
+_RUST_USE_EXIT = re.compile(r"\buse\s+(?:::)?std\s*::\s*(?:process\s*::\s*(?:exit\s*;|\{[^;]*\bexit\b)|\{[^;]*\bprocess\s*::\s*(?:exit\b|\{[^;}]*\bexit\b))")
+_ALLOC = {"alloc", "dealloc", "realloc", "alloc_zeroed"}
 _PCH = re.compile(r'^\s*#\s*include\s*["<]\s*(?:stdafx|pch|precomp\w*)\.h\s*[">]', re.I)
 
 
@@ -122,29 +126,97 @@ def instrument_cpp(text: str, rel: str, first_id: int):
 
 def instrument_rust(text: str, rel: str, first_id: int, root_file: str = ""):
     """Rust のファイルに計測を入れる。root_file は crate ルートに足す mod の #[path]。"""
-    if re.search(r"#!\s*\[\s*no_std\s*\]", text):
+    if _no_std(text):
         return text, []
-    sites, edits = [], []
+    sites, edits, spans = [], [], []
+    allocator = "GlobalAlloc" in text
     for o, line, name, head, close in functions(RUST, text):
         if _RUST_SKIP.search(head) or "macro_rules" in head:
+            continue
+        if allocator and name in _ALLOC:        # メモリの確保の中で計測すると、計測がまた確保を呼ぶ
             continue
         after = text[o + 1:close].lstrip()
         if after.startswith("#!"):              # 本体の先頭の属性より前には置けない
             continue
         sites.append((rel, line, name))
         edits.append((o + 1, f" let _ci_g = crate::ci_probe::enter({first_id + len(sites) - 1});"))
+        spans.append((o, close))
+    edits += _exits(text, spans)
     for pos, add in sorted(edits, reverse=True):
         text = text[:pos] + add + text[pos:]
     if root_file:
         end = "" if text.endswith("\n") else "\n"
         # 末尾に足すので、元の行番号は変わらない
-        text += f'{end}#[allow(warnings)] #[path = "{root_file}"] mod ci_probe;\n'
+        text += f'{end}#[doc(hidden)] #[allow(warnings)] #[path = "{root_file}"] pub mod ci_probe;\n'
     return text, sites
 
 
-def _rust_roots(crate: Path) -> set[Path]:
-    src = crate / "src"
-    roots = {src / "main.rs", src / "lib.rs"}
+def _exits(text: str, spans: list) -> list:
+    """process::exit は後片付けをせずに終わるので、その直前に記録を書き出す形にする。"""
+    if not spans or not re.search(r"\bexit\s*\(", text):
+        return []
+    lines = text.split("\n")
+    mask = RUST.split(lines[:-1] if lines[-1] == "" else lines)[1].mask
+    found = {m.end() for m in _RUST_EXIT.finditer(mask)}
+    if _RUST_USE_EXIT.search(mask):
+        found |= {m.end() for m in _RUST_BARE_EXIT.finditer(mask)}
+    out = []
+    for at in sorted(found):
+        if not any(a < at < b for a, b in spans):
+            continue
+        depth, i = 1, at
+        while i < len(mask) and depth:
+            depth += {"(": 1, ")": -1}.get(mask[i], 0)
+            i += 1
+        if not depth and mask[at:i - 1].strip():
+            out += [(at, "crate::ci_probe::at_exit("), (i - 1, ")")]
+    return out
+
+
+def _manifest(crate: Path) -> dict:
+    """Cargo.toml から、計測に要る項目だけを読む(Python 3.10 には TOML を読む標準の部品がない)。"""
+    try:
+        text = (crate / "Cargo.toml").read_text("utf-8-sig")
+    except (OSError, ValueError):
+        text = ""
+    section, name, lib, paths = "", "", "", []
+    out = {"proc_macro": False, "linkable": True, "edition": 2015}
+    lib_path = "src/lib.rs"
+    for line in text.splitlines():
+        m = re.match(r"\s*\[+\s*([\w.\"-]+)\s*\]+", line)
+        if m:
+            section = m.group(1)
+            continue
+        m = re.match(r"\s*([\w.-]+)\s*=\s*(.+)", line)
+        if not m:
+            continue
+        key, value = m.group(1), m.group(2)
+        q = re.match(r"""["']([^"']*)["']""", value)
+        word = q.group(1) if q else ""
+        if section == "package" and key == "name":
+            name = word
+        elif section == "package" and key.startswith("edition"):
+            out["edition"] = int(word) if word.isdigit() else 2021      # workspace から引き継ぐ形は新しい書き方だけ
+        elif section == "lib":
+            if key == "name":
+                lib = word
+            elif key == "path":
+                lib_path = word
+            elif key in ("proc-macro", "proc_macro"):
+                out["proc_macro"] = value.startswith("true")
+            elif key in ("crate-type", "crate_type"):
+                out["linkable"] = bool(re.search(r"""["']r?lib["']""", value))
+        elif section == "bin" and key == "path":
+            paths.append(word)
+    out["lib"] = (lib or name).replace("-", "_")
+    out["lib_path"] = crate / lib_path
+    out["bins"] = [crate / x for x in paths]
+    return out
+
+
+def _rust_roots(crate: Path, info: dict | None = None) -> set[Path]:
+    src, info = crate / "src", info or _manifest(crate)
+    roots = {src / "main.rs", src / "lib.rs", info["lib_path"], *info["bins"]}
     b = src / "bin"
     if b.is_dir():
         roots |= set(b.glob("*.rs")) | set(b.glob("*/main.rs"))
@@ -160,8 +232,8 @@ def sync(root: Path, dest: Path) -> dict:
     has_c = any(p.suffix.lower() == ".c" for p in files)
     seen: set[str] = set()
     sites: list[tuple] = []
-    crates: dict[Path, int] = {}
-    rust_tags: list[tuple] = []
+    crates: dict[Path, dict] = {}
+    rust_tags: list[tuple] = []                 # (計測ファイルの名札, main の番号, 一緒に書き出す lib)
     plan = []
     for p in files:
         rel = p.relative_to(root).as_posix()
@@ -174,11 +246,13 @@ def sync(root: Path, dest: Path) -> dict:
             elif n.endswith(".rs") and n != "build.rs":
                 crate = _crate_of(root, p)
                 if crate:
-                    kind = "rust"
-                    crates.setdefault(crate, len(crates))
+                    if crate not in crates:
+                        info = _manifest(crate)
+                        crates[crate] = {**info, "roots": _rust_roots(crate, info)}
+                    if not crates[crate]["proc_macro"]:     # コンパイル中に動く crate は記録しない
+                        kind = "rust"
         plan.append((p, rel, kind))
     copied = written = 0
-    main_ids: dict[str, int] = {}
     for p, rel, kind in plan:
         target = dest / rel
         if not kind:
@@ -204,16 +278,18 @@ def sync(root: Path, dest: Path) -> dict:
             if kind == "cpp":
                 text, found = instrument_cpp(text, rel, len(sites))
             else:
-                crate = _crate_of(root, p)
-                tag = f"rs{crates[crate]}"
-                is_root = p in _rust_roots(crate)
+                info = crates[_crate_of(root, p)]
+                # lib と bin は同じプロセスに別々の計測が入るので、crate のルートごとに名札を分ける
+                is_root = p in info["roots"]
+                tag = f"rs{len(rust_tags)}"
                 back = os.path.relpath(dest / PROBE_DIR / f"ci_probe_{tag}.rs", target.parent).replace(os.sep, "/")
                 text, found = instrument_rust(text, rel, len(sites), back if is_root else "")
-                for i, s in enumerate(found):
-                    if s[2] == "main" and (p.name == "main.rs" or p.parent.name == "bin"):
-                        main_ids.setdefault(tag, len(sites) + i)
-                if is_root:
-                    rust_tags.append(tag)
+                if is_root and "mod ci_probe;" in text:
+                    is_lib = p == info["lib_path"]
+                    main = next((len(sites) + i for i, s in enumerate(found) if s[2] == "main"), None)
+                    peer = info["lib"] if not is_lib and info["linkable"] and info["edition"] >= 2018 \
+                        and info["lib_path"] in info["roots"] and _has_std(info["lib_path"]) else ""
+                    rust_tags.append((tag, None if is_lib else main, peer))
             if found or text != doc.text:
                 sites.extend(found)
                 new = doc.encode(text.replace("\n", doc.newline)) if doc.newline != "\n" else doc.encode(text)
@@ -234,13 +310,25 @@ def sync(root: Path, dest: Path) -> dict:
     n = max(len(sites), 1)
     hpp = (TRACERS / "ci_probe.hpp").read_text("utf-8").replace("/*__N__*/1", str(n))
     _write_if_changed(probe / "ci_probe.hpp", hpp.encode("utf-8"))
-    for tag in sorted(set(rust_tags)):
+    for tag, main, peer in rust_tags:
         rs = (TRACERS / "ci_probe.rs").read_text("utf-8").replace("/*__N__*/1", str(n)) \
-            .replace("/*__TAG__*/", tag).replace("/*__MAIN__*/usize::MAX", str(main_ids.get(tag, "usize::MAX")))
+            .replace("/*__TAG__*/", tag).replace("/*__MAIN__*/usize::MAX", "usize::MAX" if main is None else str(main)) \
+            .replace("/*__PEER__*/", f"::{peer}::ci_probe::finish();" if peer else "")
         _write_if_changed(probe / f"ci_probe_{tag}.rs", rs.encode("utf-8"))
     _write_if_changed(probe / "sites.json", json.dumps([list(s) for s in sites], ensure_ascii=False).encode("utf-8"))
     return {"dest": str(dest), "sites": len(sites), "copied": copied, "written": written, "removed": removed,
-            "cpp": any(k == "cpp" for _, _, k in plan), "rust": bool(crates)}
+            "cpp": any(k == "cpp" for _, _, k in plan), "rust": any(k == "rust" for _, _, k in plan)}
+
+
+def _has_std(path: Path) -> bool:
+    try:
+        return not _no_std(TextDoc.from_bytes(path.read_bytes()).text)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+
+
+def _no_std(text: str) -> bool:
+    return bool(re.search(r"#!\s*\[\s*no_std\s*\]", text))
 
 
 def _write_if_changed(path: Path, data: bytes) -> bool:
