@@ -323,6 +323,9 @@ class Writing(Base):
         uid = self.svc.undo(aid, True)["undo"]
         self.assertEqual(f.read_bytes(), BASE.encode())
         self.svc.undo(uid)  # 消えた手編集も戻せる
+        labels = [x["label"] for x in self.svc.history(str(self.root))["items"]]
+        self.assertTrue(labels[0].startswith("もう一度反映: "), labels)
+        self.assertTrue(labels[1].startswith("元に戻した: "), labels)
         self.assertEqual(f.read_bytes(), mine)
 
     def test_新規ファイルとフォルダ(self):

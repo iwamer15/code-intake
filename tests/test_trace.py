@@ -9,6 +9,7 @@ from pathlib import Path
 from code_intake import verify
 from code_intake.service import Service
 from code_intake.store import Store
+from code_intake.textio import IntakeError
 
 SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "cae-demo"
 
@@ -74,6 +75,20 @@ class Trace(unittest.TestCase):
         self.assertEqual(self.svc.flow_run(self.p)["run"]["changed"], ["pipeline/loader.py"])
         self.svc.forget_run(self.p)
         self.assertIsNone(self.svc.flow_run(self.p)["run"])
+
+    def test_消した記録は戻せる(self):
+        with self.assertRaises(IntakeError):
+            self.svc.restore_run(self.p)
+        self.run_cmd("{python} main.py data/beam.csv")
+        before = self.svc.flow_run(self.p)["run"]
+        self.svc.forget_run(self.p)
+        self.svc.forget_run(self.p)                       # 2回消しても、控えは残る
+        self.svc.restore_run(self.p)
+        self.assertEqual(self.svc.flow_run(self.p)["run"], before)
+        self.svc.forget_run(self.p)
+        self.run_cmd("{python} main.py data/beam.csv")    # 新しい記録は上書きしない
+        with self.assertRaises(IntakeError):
+            self.svc.restore_run(self.p)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js がない")
     def test_NodeJSの処理も記録する(self):

@@ -147,7 +147,7 @@ class Agent:
                 except IntakeError:
                     self.pending, self.status = p, "approve"   # 選び直せるよう、承認待ちに戻す
                     raise
-                self.log("書き込み", f"{p['plan']['path']} に適用しました", apply=r["apply"])
+                self.log("書き込み", f"{p['plan']['path']} に反映しました", apply=r["apply"])
                 self._next(f"{p['plan']['path']} に適用しました。")
                 return r
             self.status = "running"
@@ -172,7 +172,7 @@ class Agent:
     def reject(self, pid: str, reason: str = "") -> dict:
         with self.lock:
             p = self._take(pid)
-            self.log("却下", reason or "利用者が却下しました")
+            self.log("断った", reason or "利用者が断りました")
             self._next(f"利用者が{'書き込み' if p['type'] == 'write' else '実行'}を却下しました。{reason}")
             return {}
 

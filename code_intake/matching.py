@@ -95,7 +95,7 @@ class Matcher:
         for i, s in enumerate(news):
             if s.placeholder and (cls or s.placeholder == "..."):
                 if s.placeholder == "...":
-                    self.infos.append(f"{s.start + 1}行目の「...」は、ほかの部分の省略とみなして適用しません。")
+                    self.infos.append(f"{s.start + 1}行目の「...」は、ほかの部分の省略とみなして反映しません。")
                 continue
             if s.kind == "directive":
                 if not self.by_key.get(s.key):

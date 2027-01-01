@@ -209,7 +209,7 @@ class Service:
                 if not key:
                     raise IntakeError("置き場所のファイルを選んでください。", "path")
                 if key in seen:
-                    raise IntakeError(f"{items[0]['path']} への変更が2種類あります。先の分を適用してから、もう一度読み込んでください。", "twice")
+                    raise IntakeError(f"{items[0]['path']} への変更が2種類あります。先の分を反映してから、もう一度読み込んでください。", "twice")
                 mode = "file" if any(x.get("mode") == "file" for x in items) else "sections"
                 if mode == "file" and len(items) > 1:
                     raise IntakeError("同じファイルに複数のコードがあるときは、全体の置き換えはできません。", "twice")
@@ -223,7 +223,7 @@ class Service:
 
     def _many(self, items: list) -> tuple[Path, list[tuple]]:
         if not items:
-            raise IntakeError("適用するものがありません。", "nothing")
+            raise IntakeError("反映するものがありません。", "nothing")
         roots, out, problems = set(), [], []
         for x in items:
             if not isinstance(x, dict) or not isinstance(x.get("plan"), str) or not isinstance(x.get("decisions", {}), dict):
@@ -239,7 +239,7 @@ class Service:
         if problems:
             raise IntakeError("\n".join(problems), "unresolved", problems)
         if not out:
-            raise IntakeError("採用した変更がありません。", "nothing")
+            raise IntakeError("「使う」にした変更がありません。", "nothing")
         if len(roots) != 1:
             raise IntakeError("別のプロジェクトの計画が混ざっています。", "stale")
         return roots.pop(), out
@@ -265,7 +265,7 @@ class Service:
             raise IntakeError("確認した内容と選択が変わっています。もう一度確認してください。", "stale")
         names = [p.path for p, _, _ in changes]
         aid = self.store.apply(root, [Change(p.path, p.base_sha, data) for p, _, data in changes],
-                               label or (f"{names[0]} に適用" if len(names) == 1 else f"{names[0]} ほか{len(names) - 1}件に適用"))
+                               label or (f"{names[0]} に反映" if len(names) == 1 else f"{names[0]} ほか{len(names) - 1}件に反映"))
         with self.lock:
             for x in items:
                 self.plans.pop(x["plan"], None)
@@ -323,7 +323,7 @@ class Service:
 
     def apply(self, pid: str, decisions: dict, preview_sha: str | None, label: str = "") -> dict:
         root, ch = self.change(pid, decisions, preview_sha)
-        aid = self.store.apply(root, [ch], label or f"{ch.path} に適用")
+        aid = self.store.apply(root, [ch], label or f"{ch.path} に反映")
         with self.lock:
             self.plans.pop(pid, None)
         return {"apply": aid, "path": ch.path}
@@ -408,9 +408,9 @@ class Service:
                 raise IntakeError("削除の選択が正しくありません。", "input")
             changes.append(Change(d, b.deletes[d], None))
         if problems:
-            raise IntakeError("まだ適用できません。\n" + "\n".join(problems), "unresolved", problems)
+            raise IntakeError("まだ反映できません。\n" + "\n".join(problems), "unresolved", problems)
         if not changes:
-            raise IntakeError("適用するファイルを選んでください。", "nothing")
+            raise IntakeError("反映するファイルを選んでください。", "nothing")
         return changes
 
     def zip_preview(self, zid: str, items: list, deletes: list) -> dict:
@@ -434,7 +434,7 @@ class Service:
         key = sha256(repr([(c.path, c.before_sha, c.data and sha256(c.data)) for c in changes]).encode())
         if key != sha:
             raise IntakeError("確認した内容と選択が変わっています。もう一度確認してください。", "stale")
-        return {"apply": self.store.apply(b.root, changes, f"ZIPから{len(changes)}件を適用"),
+        return {"apply": self.store.apply(b.root, changes, f"ZIPから{len(changes)}件を反映"),
                 "path": f"{len(changes)}件のファイル"}
 
     # ---- 処理の流れ ----
@@ -593,7 +593,23 @@ class Service:
                         "changed": changed[:20], "error": exc, "copy": rec.get("copy", ""), **o}}
 
     def forget_run(self, project: str) -> dict:
-        self.store.put(f"trace:{project_root(project)}", None)
+        root = project_root(project)
+        rec = self.store.get(f"trace:{root}")
+        if rec:
+            self.store.put(f"trace_gone:{root}", rec)     # 「元に戻す」のために、直前の1回分だけ残す
+        self.store.put(f"trace:{root}", None)
+        return {"ok": True}
+
+    def restore_run(self, project: str) -> dict:
+        """消した実行の記録を戻す。その後に新しく記録していたら、上書きしない。"""
+        root = project_root(project)
+        rec = self.store.get(f"trace_gone:{root}")
+        if not rec:
+            raise IntakeError("戻せる記録がありません。", "missing")
+        if self.store.get(f"trace:{root}"):
+            raise IntakeError("新しい実行の記録があるため、戻しませんでした。", "busy")
+        self.store.put(f"trace:{root}", rec)
+        self.store.put(f"trace_gone:{root}", None)
         return {"ok": True}
 
     def stop(self, jid: str) -> dict:
@@ -622,7 +638,7 @@ class Service:
         fixed = r.pop("fixed")
         if fixed is not None:
             plan = planner.build_plan(root, path, fixed, "file")
-            plan.infos.insert(0, "最適化の差分です。機能の変更とは別に適用してください。変わるのはimportの行だけです。")
+            plan.infos.insert(0, "使っていないimportを消す変更です。機能の変更とは別に反映してください。変わるのはimportの行だけです。")
             plan.items[0].warnings = []
             r["plan"] = self.keep(root, plan)
         return r

@@ -85,7 +85,7 @@ def main(argv=None) -> int:
     sv = sub.add_parser("serve", help="画面を開く(既定)")
     sv.add_argument("--port", type=int, default=0)
     sv.add_argument("--no-browser", action="store_true")
-    for name, text in (("plan", "照合して候補を表示する(書き込まない)"), ("apply", "差分を表示して適用する")):
+    for name, text in (("plan", "照合して候補を表示する(書き込まない)"), ("apply", "差分を表示して反映する")):
         p = sub.add_parser(name, help=text)
         p.add_argument("project")
         p.add_argument("input", help="コードや回答文のファイル。- で標準入力")
@@ -97,9 +97,9 @@ def main(argv=None) -> int:
             p.add_argument("--reject", action="append", default=[], metavar="ID")
             p.add_argument("--ack", action="append", default=[], metavar="ID", help="省略ではないと確認した")
             p.add_argument("--yes", action="store_true", help="確認を省く")
-    h = sub.add_parser("history", help="適用の履歴")
+    h = sub.add_parser("history", help="反映の履歴")
     h.add_argument("project", nargs="?", default="")
-    u = sub.add_parser("undo", help="適用1回分を取り消す")
+    u = sub.add_parser("undo", help="反映1回分を元に戻す")
     u.add_argument("id", type=int)
     u.add_argument("--force", action="store_true", help="後から変更されていても戻す")
     a = ap.parse_args(argv)
@@ -126,12 +126,12 @@ def main(argv=None) -> int:
                 _diff(pv["rows"])
                 if not a.yes:
                     if a.input == "-" or not sys.stdin.isatty():
-                        raise IntakeError("確認できないため中止しました。--yes を付けると適用します。")
-                    if input("\n適用しますか? [y/N] ").strip().lower() != "y":
+                        raise IntakeError("確認できないため中止しました。--yes を付けると反映します。")
+                    if input("\n反映しますか? [y/N] ").strip().lower() != "y":
                         print("中止しました。")
                         return 1
                 r = svc.apply(p["plan"], d, pv["sha"])
-                print(f"適用しました。取り消すには: undo {r['apply']}")
+                print(f"反映しました。元に戻すには: undo {r['apply']}")
         return 0
     except IntakeError as e:
         print(f"エラー: {e.message}", file=sys.stderr)

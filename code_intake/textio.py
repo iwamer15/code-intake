@@ -121,7 +121,7 @@ class TextDoc:
         pos = 0
         for start, end, new in edits:
             if start < pos or end < start or end > n:
-                raise IntakeError("変更する範囲が重なっています。片方を却下してください。", "overlap")
+                raise IntakeError("変更する範囲が重なっています。片方を「使わない」にしてください。", "overlap")
             out += raw_lines[pos:start]
             chunk = [self.encode(line) + nl for line in new]
             if chunk and no_final_newline and end == n:

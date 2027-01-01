@@ -1,13 +1,14 @@
 /* ---- 流れを見る ---- */
+const flowLast = {};   // 読み直しても、見ていた場所に戻れるようにする
 async function flowTab(focus) {
-  const root = h("div", {cls: "panes three", "data-show": "story"}, busy("プログラムを読んでいます。ファイルが多いと、初回だけ少し時間がかかります…"));
+  const root = h("div", {cls: "panes three", "data-show": "story"}, h("div", {}), busy("プログラムを読んでいます。ファイルが多いと、初回だけ少し時間がかかります…"));
   // 狭い画面では区画を1つずつ見せる。どれを見せるかを切り替える帯
   const nav = h("div", {cls: "panenav", role: "group", "aria-label": "見る区画"});
   const narrow = () => matchMedia("(max-width: 1100px)").matches;
   function showPane(which) {
     root.dataset.show = which;
     drawNav();
-    if (narrow()) { const p = {entry: left, story: mid, detail: right}[which]; p.querySelector(".body")?.focus?.({preventScroll: true}); }
+    if (narrow()) { const p = {entry: left, story: mid, detail: right}[which]; (p.querySelector(".pick.on, .story .on") || p.querySelector("h1, h2, input"))?.focus({preventScroll: true}); }
   }
   function drawNav() {
     const s = view.story, cur = root.dataset.show;
@@ -16,10 +17,13 @@ async function flowTab(focus) {
     nav.replaceChildren(b("entry", "始まり", s ? s.entry.title : "", {"aria-expanded": String(cur === "entry")}), b("story", "順番", s ? `${s.rows.length}個` : ""),
       b("detail", "中身", view.name || "未選択"));
   }
-  const view = {mode: "story", entry: "", id: "", code: false, left: "entry", data: null, story: null, run: null, show: true,
+  const last = flowLast[state.project] || (flowLast[state.project] = {});
+  const view = {mode: last.mode || "story", entry: "", id: "", code: false, left: "entry", data: null, story: null, run: null, show: true,
     facts: innerWidth > 1360 && innerHeight > 820};   // 概要の表を開いておくか。小さい画面では1行にたたむ
   const left = h("section", {cls: "pane", "aria-label": "始まりの一覧"}), mid = h("section", {cls: "pane", "aria-label": "処理の順番"}),
     right = h("section", {cls: "pane", "aria-label": "処理の中身"});
+
+  let markOn = () => {};   // 選んでいる処理に印を付ける。中央を描くたびに差し替わる
 
   async function load() {
     [view.data, view.run] = await Promise.all([api("flow", {project: state.project}), api("flow_run", {project: state.project}).then(r => r.run)]);
@@ -32,19 +36,20 @@ async function flowTab(focus) {
     detailEmpty();
     if (!d.files.length) {
       mid.replaceChildren(h("div", {cls: "body"}, h("h2", {}, "読み取れるプログラムがありません"),
-        h("p", {}, "対応しているのは Python、C/C++、C#、HTML、CSS、JavaScript(JSX・React・Node.js)、TypeScript、Rust です。「AIに頼む」から新しく作ることもできます。")));
+        h("p", {}, "対応しているのは Python、C/C++、C#、HTML、CSS、JavaScript(JSX・React・Node.js)、TypeScript、Rust です。「AIに頼む」から新しく作ることもできます。"), h("button", {cls: "primary", onclick: () => go("ask")}, "AIに頼む")));
       return;
     }
     // 起動用ファイルがあればそれを、なければ最も多くの処理が動くものを最初に開く
-    const first = d.entries.find(e => e.kind === "起動用ファイル" && e.size) || d.entries.filter(e => e.rank < 9).reduce((a, e) => !a || e.size > a.size ? e : a, null) || d.entries[0];
+    const again = focus || last.id;
+    const first = d.entries.find(e => e.id === last.entry) || d.entries.find(e => e.kind === "起動用ファイル" && e.size) || d.entries.filter(e => e.rank < 9).reduce((a, e) => !a || e.size > a.size ? e : a, null) || d.entries[0];
     if (first) await openEntry(first.id); else { view.left = "file"; drawLeft(); mid.replaceChildren(h("div", {cls: "body"}, h("h2", {}, "始まりの場所が見つかりません"), h("p", {}, "部品だけのプロジェクトと思われます。左のファイルから、処理を1つ選んでください。"))); }
-    if (focus) await openFunc(focus);
+    if (again && (focus || d.files.some(f => f.funcs.some(x => x.id === again)))) await openFunc(again, !focus);
   }
 
   /* 左: 始まり・ファイル・検索 */
   function drawLeft() {
-    const d = view.data, list = h("div");
-    const find = h("input", {type: "search", placeholder: "名前や説明で探す", "aria-label": "処理を探す", css: {width: "100%", "margin-top": "8px"}, oninput: () => fill()});
+    const d = view.data, list = h("div"), ready = rove(list, ".pick, summary");
+    const find = h("input", {type: "search", placeholder: "名前や説明で探す", "aria-label": "処理を探す", cls: "full", oninput: () => fill()});
     const tab = seg([["entry", "始まり"], ["file", "ファイル"]], view.left, v => { view.left = v; find.value = ""; fill(); });
     function fill() {
       const q = find.value.trim().toLowerCase();
@@ -53,37 +58,47 @@ async function flowTab(focus) {
         list.replaceChildren(shown.length ? "" : h("p", {cls: "sub"}, "見つかりません。"), ...kinds.flatMap(k => [h("div", {cls: "group"}, {起動用ファイル: "ダブルクリックで始まるもの", プログラム: "プログラムとして始まるもの", 画面: "ブラウザで開くもの"}[k] || k),
           ...shown.filter(e => e.kind === k).map(e => h("button", {cls: "pick" + (e.id === view.entry ? " on" : ""), "aria-current": e.id === view.entry ? "true" : null, onclick: () => openEntry(e.id, true)},
             h("div", {cls: "t"}, e.title), e.doc ? h("div", {}, e.doc) : null, h("div", {cls: "sub"}, e.path === e.title ? "" : [h("span", {cls: "mono"}, e.path), "・"], e.size ? `動く処理 ${e.size}個` : "動く処理は見つからない")))]));
+        ready();
         return;
       }
       const rows = [];
       for (const f of d.files) {
         const hit = f.funcs.filter(x => !q || (f.path + " " + x.name + " " + x.doc + " " + x.gloss).toLowerCase().includes(q));
         if (q && !hit.length && !f.path.toLowerCase().includes(q)) continue;
-        rows.push(h("details", {open: !!q && rows.length < 20}, h("summary", {css: {padding: "6px 2px"}}, dot(f.lang), " ", h("span", {cls: "mono"}, f.path),
+        rows.push(h("details", {cls: "tree", open: !!q && rows.length < 20 || f.funcs.some(x => x.id === view.id)}, h("summary", {}, dot(f.lang), " ", h("span", {cls: "mono"}, f.path),
           h("div", {cls: "sub"}, f.error ? `読み取れません: ${f.error.message}` : f.doc || `${f.lang}・処理${f.count}個`)),
-          hit.map(x => h("button", {cls: "pick" + (x.id === view.id ? " on" : ""), onclick: () => openFunc(x.id)}, h("div", {}, title({...x, path: f.path})),
+          hit.map(x => h("button", {cls: "pick" + (x.id === view.id ? " on" : ""), "data-func": x.id, onclick: () => openFunc(x.id)}, h("div", {}, title({...x, path: f.path})),
             h("div", {cls: "sub mono"}, x.name, x.reached ? null : h("span", {cls: "tag"}, "呼ばれている所が見つからない")))) ));
       }
       list.replaceChildren(...(rows.length ? rows : [h("p", {cls: "sub"}, "見つかりません。")]));
+      ready();
     }
-    left.replaceChildren(h("div", {cls: "head"}, tab, find), h("div", {cls: "body"}, list, d.cut ? box("note", "ファイルが多いため、一部だけを読みました。") : null));
+    left.replaceChildren(h("div", {cls: "head tight"}, tab, find), h("div", {cls: "body"}, list, d.cut ? box("note", "ファイルが多いため、一部だけを読みました。") : null));
     fill();
   }
 
   /* 中央: 起動から順に */
   async function openEntry(id, picked) {
+    const held = left.contains(document.activeElement);
     view.entry = id; view.left = "entry"; drawLeft();
-    if (picked) showPane("story");
+    if (held) left.querySelector(".pick.on")?.focus({preventScroll: true});
+    if (picked) { last.id = ""; showPane("story"); }
+    last.entry = id;
     mid.replaceChildren(busy("順番をたどっています…"));
-    view.story = await api("flow_story", {project: state.project, entry: id});
+    let story;
+    try { story = await api("flow_story", {project: state.project, entry: id}); }
+    catch (e) { if (view.entry === id) mid.replaceChildren(h("div", {cls: "body"}, failed(e, () => openEntry(id, picked)))); return; }
+    if (view.entry !== id) return;   // 待っている間に、別の始まりが選ばれた
+    view.story = story;
     drawMid();
     drawNav();
     const first = view.story.rows[0];
     if (first) await openFunc(first.id, true);
   }
   function drawMid() {
-    const s = view.story, body = h("div", {cls: "body"});
-    const sw = seg([["story", "順番で見る"], ["map", "図で見る"]], view.mode, v => { view.mode = v; if (v !== "map") root.classList.remove("wide"); fill(); });
+    const s = view.story, body = h("div", {cls: "body"}), ready = rove(body, "[data-id]");
+    markOn = () => { for (const e of body.querySelectorAll("[data-id]")) { const on = e.dataset.id === view.id; e.classList.toggle("on", on); on ? e.setAttribute("aria-current", "true") : e.removeAttribute("aria-current"); } ready(); };
+    const sw = seg([["story", "順番で見る"], ["map", "図で見る"]], view.mode, v => { view.mode = last.mode = v; if (v !== "map") root.classList.remove("wide"); fill(); });
     function fill() {
       body.replaceChildren(runBar(), stages(s), prep(s), s.rows.length ? view.mode === "map" ? mapView(s) : storyList(s) : h("p", {cls: "sub"}, "この始まりから動く処理は見つかりません。"),
         s.cut ? box("note", "長いため、最初の150個までを示しています。") : "");
@@ -91,7 +106,7 @@ async function flowTab(focus) {
       const map = body.querySelector(".map"), root0 = map && map.querySelector(`[data-id="${CSS.escape(s.rows[0].id)}"]`);
       if (root0) map.scrollTop = Math.max(0, root0.getBoundingClientRect().top - map.getBoundingClientRect().top - map.clientHeight / 2);
     }
-    mid.replaceChildren(h("div", {cls: "head"}, h("div", {cls: "bar"}, h("h1", {}, s.entry.title), h("span", {cls: "grow"}), sw), h("p", {cls: "sub"}, s.entry.how)), body);
+    mid.replaceChildren(h("div", {cls: "head"}, h("div", {cls: "bar"}, h("h1", {tabIndex: -1}, s.entry.title), h("span", {cls: "grow"}), sw), h("p", {cls: "sub"}, s.entry.how)), body);
     fill();
   }
   function stages(s) {
@@ -108,7 +123,7 @@ async function flowTab(focus) {
     fold.append(h("div", {cls: "stages"},
       cell("起動のしかた", s.script.length ? "起動用ファイルを開く" : s.entry.kind === "画面" ? "ブラウザで開く" : cmd ? "コマンドで起動" : "プログラムを起動",
         s.script.length ? h("ol", {}, s.script.map(x => h("li", {}, x.text, h("div", {cls: "sub mono"}, x.code)))) : null,
-        cmd ? h("div", {}, h("p", {}, h("code", {cls: "mono"}, cmd)), act("このコマンドを「確かめる」に登録", out, async () => {
+        cmd ? h("div", {}, h("p", {}, h("code", {cls: "mono"}, cmd)), act("「確かめる」に登録して開く", out, async () => {
           const have = (await api("commands", {project: state.project})).items;
           if (!have.some(c => c.command === cmd)) await api("save_commands", {project: state.project, items: [...have, {name: s.entry.title, command: cmd, timeout: 3600}]});
           delete views["verify" + state.project]; go("verify"); })) : h("p", {cls: "sub"}, s.entry.kind === "画面" ? "サーバを使う画面は、先にサーバを起動しておく必要があります。" : "")),
@@ -124,7 +139,7 @@ async function flowTab(focus) {
   /* 読み込まれるだけのファイルは、本筋の前に畳んでおく */
   function prep(s) {
     if (!s.prep.length) return "";
-    return h("details", {css: {"margin-bottom": "12px"}}, h("summary", {cls: "sub"}, `先に、${s.prep.length}個のファイルを読み込んで準備する(値の用意など)`),
+    return h("details", {cls: "facts"}, h("summary", {cls: "sub"}, `先に、${s.prep.length}個のファイルを読み込んで準備する(値の用意など)`),
       s.prep.map(r => h("button", {cls: "pick" + runCls(r.id), "data-id": r.id, onclick: () => openFunc(r.id)}, dot(r.lang), " ", title(r), h("div", {cls: "sub mono"}, r.path), tags(r.tags.filter(t => STRONG.has(t))), " ", runMark(r.id))));
   }
   /* ---- 実行の記録を重ねる ---- */
@@ -134,20 +149,22 @@ async function flowTab(focus) {
   function runMark(id) {
     const r = runOf(id);
     if (r === undefined) return null;
-    if (!r) return view.run.counted ? h("span", {cls: "how idle"}, "今回は動いていない") : null;
-    if (r.error) return h("span", {cls: "how err"}, "ここで止まった");
-    return h("span", {cls: "how done", title: `合計 ${ms(r.ms)}(この処理の中だけ ${ms(r.self)})`}, `✔ ${r.calls}回${r.ms >= 1 ? "・" + ms(r.ms) : ""}`);
+    if (!r) return view.run.counted ? h("span", {cls: "how idle"}, "− 今回は動いていない") : null;
+    if (r.error) return h("span", {cls: "how err"}, "× ここで止まった");
+    return h("span", {cls: "how done", title: `合計 ${ms(r.ms)}(この処理の中だけ ${ms(r.self)})`}, `✓ ${r.calls}回${r.ms >= 1 ? "・" + ms(r.ms) : ""}`);
   }
   function runBar() {
     const r = view.run;
-    if (!r) return h("p", {cls: "sub", css: {margin: "0 0 8px"}}, "「確かめる」で実行すると、動いた処理と止まった場所をここに重ねて表示します。");
+    if (!r) return h("p", {cls: "sub"}, "「確かめる」で実行すると、動いた処理と止まった場所をここに重ねて表示します。");
     const n = Object.keys(r.funcs).length, out = h("div");
-    const toggle = h("input", {type: "checkbox", checked: view.show, onchange: () => { view.show = toggle.checked; drawMid(); if (view.id) openFunc(view.id); }});
-    const word = {ok: "成功", failed: "失敗", timeout: "時間切れ", stopped: "中止"}[r.status] || r.status;
+    const toggle = h("input", {type: "checkbox", checked: view.show, onchange: () => { view.show = toggle.checked; drawMid(); if (view.id) openFunc(view.id, true); mid.querySelector(".runbar input")?.focus(); }});
+    const word = {ok: "✓ 成功", failed: "× 失敗", timeout: "× 時間切れ", stopped: "− 中止"}[r.status] || r.status;
     return h("div", {cls: "runbar " + (r.status === "ok" ? "ok" : "ng")}, h("div", {cls: "bar"},
       h("b", {}, `実行の記録: ${r.name}`), h("span", {}, `${word}・${r.seconds}秒・${new Date(r.at * 1000).toLocaleString("ja-JP")}`),
       h("span", {}, `動いた処理 ${n}個`), h("span", {cls: "grow"}), h("label", {cls: "sub"}, toggle, " 流れに重ねる"),
-      act("記録を消す", out, async () => { await api("forget_run", {project: state.project}); view.run = null; drawMid(); if (view.id) openFunc(view.id); }, "quiet")),
+      act("記録を消す", out, async () => { const project = state.project, load = async () => { view.run = (await api("flow_run", {project})).run; drawMid(); if (view.id) openFunc(view.id, true); };
+        await api("forget_run", {project}); await load();
+        toast("実行の記録を消しました", async () => { await api("restore_run", {project}); await load(); }); }, "quiet")),
       r.error ? h("div", {}, "止まった原因: ", h("span", {cls: "mono"}, `${r.error.type}: ${r.error.msg}`), " ",
         r.error_at ? h("button", {cls: "link", onclick: () => openFunc(r.error_at)}, "止まった処理を見る") : null) : null,
       r.changed.length ? h("div", {cls: "sub"}, `実行したあとに変わったファイルがあります(${r.changed.slice(0, 3).join("、")}${r.changed.length > 3 ? " ほか" : ""})。もう一度実行すると、今のコードで記録し直せます。`) : null,
@@ -185,7 +202,7 @@ async function flowTab(focus) {
     const X = n => 12 + n.depth * (W + GX), Y = n => 12 + n.y * (H + GY);
     const width = Math.max(...[...nodes.values()].map(X)) + W + 16, height = Math.max(...[...nodes.values()].map(Y)) + H + 16;
     const cut = (t, n) => { let w = 0, o = ""; for (const c of t) { w += c.charCodeAt(0) > 255 ? 2 : 1.1; if (w > n) return o + "…"; o += c; } return o; };
-    const canvas = svg("svg", {width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "処理のつながりの図"});
+    const canvas = svg("svg", {width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "処理のつながりの図"});
     canvas.append(svg("defs", {}, svg("marker", {id: "tip", viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto"}, svg("path", {d: "M1 1 L7 4 L1 7"}))));
     const labels = [];
     for (const e of edges) {
@@ -205,23 +222,25 @@ async function flowTab(focus) {
     canvas.append(...labels);
     let zoom = 1;
     const set = z => { zoom = Math.min(2, Math.max(.3, z)); canvas.setAttribute("width", width * zoom); canvas.setAttribute("height", height * zoom); };
-    const holder = h("div", {cls: "map", tabIndex: 0, role: "region", "aria-label": "図。矢印キーで動かせます"}, canvas);
+    const holder = h("div", {cls: "map", tabIndex: 0, role: "region", "aria-label": "処理のつながりの図。矢印キーで動かせます"}, canvas);
     const langs = [...new Set([...nodes.values()].map(n => n.r.lang))];
-    return h("div", {}, h("div", {cls: "row"}, h("button", {"aria-label": "小さくする", onclick: () => set(zoom / 1.25)}, "−"), h("button", {"aria-label": "大きくする", onclick: () => set(zoom * 1.25)}, "+"),
+    return h("div", {}, h("div", {cls: "row"}, h("button", {"aria-label": "図を小さくする", title: "図を小さくする", onclick: () => set(zoom / 1.25)}, "−"), h("button", {"aria-label": "図を大きくする", title: "図を大きくする", onclick: () => set(zoom * 1.25)}, "+"),
       h("button", {onclick: () => set((holder.clientWidth - 4) / width)}, "幅に合わせる"),
       h("button", {cls: "wideonly " + (root.classList.contains("wide") ? "on" : ""), onclick: e => { const on = root.classList.toggle("wide"); e.target.className = "wideonly" + (on ? " on" : ""); e.target.textContent = on ? "元の広さに戻す" : "図を広げる"; }}, root.classList.contains("wide") ? "元の広さに戻す" : "図を広げる"), langs.map(l => h("span", {cls: "sub"}, dot(l), " ", l))),
-      holder, h("p", {cls: "sub"}, "左から右へ進みます。太い線は通信や別のプログラムの起動、点線は名前だけで推定したつながりです。"));
+      holder, h("p", {cls: "sub"}, "左から右へ進みます。処理を選ぶと、中身を示します(上下キーで移れます)。太い線は通信や別のプログラムの起動、点線は名前だけで推定したつながりです。"));
   }
-  function markOn() { for (const e of mid.querySelectorAll("[data-id]")) e.classList.toggle("on", e.dataset.id === view.id); }
 
   /* 右: 処理の中身 */
   function detailEmpty() { right.replaceChildren(h("div", {cls: "body"}, h("p", {cls: "sub"}, "処理を選ぶと、中身を日本語の手順で示します。"))); }
   async function openFunc(id, quiet) {
-    view.id = id; markOn();
+    view.id = last.id = id; markOn();
+    for (const b of left.querySelectorAll("[data-func]")) b.classList.toggle("on", b.dataset.func === id);
+    const slow = setTimeout(() => { if (view.id === id) right.replaceChildren(busy("中身を読んでいます…")); }, 400);
     if (!quiet) showPane("detail");
     let d;
     try { d = await api("flow_detail", {project: state.project, id}); }
-    catch (e) { right.replaceChildren(h("div", {cls: "body"}, box("error", e.message))); return; }
+    catch (e) { clearTimeout(slow); if (view.id === id) right.replaceChildren(h("div", {cls: "body"}, failed(e, () => openFunc(id, quiet)))); return; }
+    clearTimeout(slow);
     if (view.id !== id) return;
     const body = h("div", {cls: "body"}), steps = h("div");
     const paint = () => steps.replaceChildren(stepList(d.steps, {code: view.code, go: openFunc}));
@@ -236,13 +255,15 @@ async function flowTab(focus) {
       h("div", {cls: "bar"}, h("h2", {}, "処理の手順"), h("span", {cls: "grow"}), h("label", {cls: "sub"}, toggle, " コードも示す")), steps,
       d.external.length ? box("warn", "別のプログラムを動かします: " + [...new Set(d.external.map(x => x.name))].join("、")) : null,
       near("ここを呼び出している処理", d.callers, "from"), near("ここから呼び出す処理", d.calls, "to"),
-      h("details", {css: {"margin-top": "14px"}}, h("summary", {}, `コード(${d.line}〜${d.end}行目)`), h("pre", {}, d.code))]);
+      h("details", {css: {"margin-top": "var(--sp-5)"}}, h("summary", {}, `コード(${d.line}〜${d.end}行目)`), h("pre", {}, d.code))]);
     paint();
     view.name = title(d); drawNav();
-    right.replaceChildren(h("div", {cls: "head"}, h("h2", {}, title(d)), h("div", {cls: "sub mono"}, dot(d.lang), ` ${d.kind === "top" || d.kind === "main" ? "" : d.qualname + " — "}${d.path}:${d.line}`),
+    right.replaceChildren(h("div", {cls: "head"}, h("h2", {tabIndex: -1}, title(d)), h("div", {cls: "sub mono"}, dot(d.lang), ` ${d.kind === "top" || d.kind === "main" ? "" : d.qualname + " — "}${d.path}:${d.line}`),
       guessed(d) ? h("div", {cls: "sub"}, "説明は名前からの推測です。") : null), body,
       h("div", {cls: "foot row"}, h("button", {cls: "backto", onclick: () => showPane("story")}, "← 順番に戻る"), h("button", {onclick: () => { ask.add(d.path, `${d.line}-${d.end}`, d.line, d.name); go("ask"); }}, "この処理をAIに頼む")));
+    if (!quiet && narrow()) right.querySelector("h2").focus({preventScroll: true});
   }
-  load().catch(e => root.replaceChildren(box("error", e.message)));
+  const start = () => load().catch(e => root.replaceChildren(h("div", {}), h("div", {}, failed(e, () => { root.replaceChildren(h("div", {}), busy("もう一度読んでいます…")); start(); }))));
+  start();
   return [h("div", {cls: "flowwrap"}, nav, root)];
 }

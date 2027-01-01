@@ -194,11 +194,11 @@ def build_plan(root, path: str, code: str, mode: str = "sections", source=None) 
         if i == 0 and path_comment(line):
             continue       # 置き場所を書いただけの行
         what = "省略の目印とみなし、" if omission.is_marker(line) else "どのセクションにも属さないため、"
-        plan.infos.append(f"{i + 1}行目のコメント「{line.strip()[:60]}」は、{what}適用しません。")
+        plan.infos.append(f"{i + 1}行目のコメント「{line.strip()[:60]}」は、{what}反映しません。")
     for n, m in enumerate(matches):
         plan.items.append(_item(plan, f"s{n}", m, lines))
     if not plan.items:
-        raise IntakeError("適用できるコードが見つかりません(コメントや省略だけのようです)。", "empty")
+        raise IntakeError("反映できるコードが見つかりません(コメントや省略だけのようです)。", "empty")
     return plan
 
 
@@ -241,7 +241,7 @@ def _resolve(plan: Plan, decisions: dict):
         if verdict == "reject":
             continue
         if verdict != "accept":
-            problems.append(f"{it.label}: 採用か却下を選んでください")
+            problems.append(f"{it.label}: 「使う」か「使わない」を選んでください")
             continue
         n = d.get("candidate", it.choice)
         if type(n) is not int or not 0 <= n < len(it.candidates):
@@ -252,7 +252,7 @@ def _resolve(plan: Plan, decisions: dict):
         if d.get("text") is not None and split_text(d["text"]) != it.lines:
             lines = split_text(d["text"])
             if not any(x.strip() for x in lines):
-                problems.append(f"{it.label}: 内容が空です。不要なら却下してください")
+                problems.append(f"{it.label}: 内容が空です。不要なら「使わない」を選んでください")
                 continue
             if plan.source:
                 if not it.header_only and (plan.python or plan.mode != "file"):
@@ -272,7 +272,7 @@ def _resolve(plan: Plan, decisions: dict):
         if cand.action != "none":
             chosen.append((it, cand, lines))
     if problems:
-        raise IntakeError("まだ適用できません。\n" + "\n".join(problems), "unresolved", problems)
+        raise IntakeError("まだ反映できません。\n" + "\n".join(problems), "unresolved", problems)
     return chosen
 
 
@@ -287,7 +287,7 @@ def _blank_run(lines, i, step) -> int:
 def compose(plan: Plan, decisions: dict) -> bytes:
     chosen = _resolve(plan, decisions)
     if not chosen:
-        raise IntakeError("採用するものがありません。", "nothing")
+        raise IntakeError("「使う」にしたものがありません。", "nothing")
     old = plan.doc.lines
     if plan.mode == "file":
         it, c, lines = chosen[0]
@@ -301,7 +301,7 @@ def compose(plan: Plan, decisions: dict) -> bytes:
             key = (c.section.start, c.section.end, c.end)
             if key in targets:
                 raise IntakeError(f"「{targets[key]}」と「{it.label}」が同じ場所を置き換えようとしています。"
-                                  "どちらかを却下してください。", "overlap")
+                                  "どちらかを「使わない」にしてください。", "overlap")
             targets[key] = it.label
             edits.append((c.start, c.end, new))
         else:
@@ -360,7 +360,7 @@ def _verify(plan: Plan, data: bytes):
         if err and (not plan.base_ok or check(plan.doc.text)) and plan.mode != "file":
             return
         if err:
-            raise IntakeError(f"組み立てた結果が構文エラーになるため、適用を止めました"
+            raise IntakeError(f"組み立てた結果が構文エラーになるため、反映を止めました"
                               f"({err['line']}行目: {err['message']})。置き場所を確かめてください。", "result_syntax",
                               err)
 

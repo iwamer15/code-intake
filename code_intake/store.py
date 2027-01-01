@@ -160,7 +160,7 @@ class Store:
                 self._status(aid, "writing" if failed else "failed")
                 if failed:
                     raise IntakeError("書き込みに失敗し、一部を戻せませんでした: " + ", ".join(failed)
-                                      + "。履歴の取り消しで戻してください。", "write") from e
+                                      + "。履歴から元に戻してください。", "write") from e
                 if isinstance(e, IntakeError):
                     raise
                 raise IntakeError(f"書き込めませんでした({e.strerror or e})。変更はすべて元に戻しました。"
@@ -188,7 +188,7 @@ class Store:
             if not row:
                 raise IntakeError("履歴が見つかりません。", "missing")
             if row["status"] not in ("applied", "writing"):
-                raise IntakeError("この適用はすでに取り消されています。", "undone")
+                raise IntakeError("この反映は、すでに元に戻してあります。", "undone")
             root = Path(row["project"])
             if not root.is_dir():
                 raise IntakeError(f"プロジェクトのフォルダが見つかりません: {root}", "project")
@@ -201,10 +201,13 @@ class Store:
                     edited.append(f["path"])
                 changes.append(Change(f["path"], _sha(now), f["before"]))
             if edited and not force:
-                raise IntakeError("適用した後に変更されたファイルがあります: " + ", ".join(edited)
-                                  + "。取り消すと、その変更も消えます。", "edited", edited)
+                raise IntakeError("反映した後に変更されたファイルがあります: " + ", ".join(edited)
+                                  + "。元に戻すと、その変更も消えます。", "edited", edited)
             # 取り消しも書き込みなので復元点を作る。手で編集した内容もここに残る
-            uid = self.apply(root, changes, f"取り消し: {row['label']}", aid) if changes else 0
+            # 「元に戻した: 元に戻した: …」と重ならないよう、戻したものを戻すときは「もう一度反映」にする
+            name, head = row["label"], "元に戻した: "
+            label = "もう一度反映: " + name[len(head):] if name.startswith(head) else head + name.removeprefix("もう一度反映: ")
+            uid = self.apply(root, changes, label, aid) if changes else 0
             self._remove_dirs(root, json.loads(row["new_dirs"]))
             self._status(aid, "undone")
             return uid

@@ -56,6 +56,7 @@ ROUTES = {
     "trace_plan": lambda s, b: s.trace_plan(_str(b, "project"), _str(b, "name")),
     "flow_run": lambda s, b: s.flow_run(_str(b, "project")),
     "forget_run": lambda s, b: s.forget_run(_str(b, "project")),
+    "restore_run": lambda s, b: s.restore_run(_str(b, "project")),
     "job": lambda s, b: s.job(_str(b, "job")),
     "stop": lambda s, b: s.stop(_str(b, "job")),
     "ai_message": lambda s, b: s.ai_message(_str(b, "job")),
