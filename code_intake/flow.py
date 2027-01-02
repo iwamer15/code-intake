@@ -541,7 +541,12 @@ class Project:
             r["calls"] += calls
             r["ms"] = max(r["ms"], ms)            # 同じ処理に対応した記録は、長い方を使う
             r["self"] += own
-        for row in snap.get("fn", []):
+        # 無名関数は後に、上の行から見る。処理の回数にするのはいちばん外側の1つだけで、その中の無名関数は足さない
+        def order(r):
+            anon = isinstance(r, list) and len(r) >= 6 and r[2] in ("(anonymous)", "<lambda>") and isinstance(r[1], int)
+            return (1, r[1]) if anon else (0, 0)
+        named: set[str] = set()
+        for row in sorted(snap.get("fn", []), key=order):
             if not (isinstance(row, list) and len(row) >= 6 and isinstance(row[0], str) and isinstance(row[1], int)):
                 continue
             path, line, name, calls, ms, own = row[:6]
@@ -554,10 +559,14 @@ class Project:
                     add(f"{path}#__main__", 1, ms, 0)
             elif name in ("(anonymous)", "<lambda>"):
                 fid = inner(path, line)
+                if fid in named:
+                    out[fid]["self"] += own
+                    continue
             elif not name.startswith("<"):
                 same = [(fid, f) for fid, f in by_path.get(path, []) if f.name.split(".")[-1] == name and f.start - 15 <= line <= f.end]
                 fid = min(same, key=lambda x: abs(x[1].start - line))[0] if same else ""
             if fid:
+                named.add(fid)
                 add(fid, calls or (1 if ms else 0), ms, own)
             elif not name.startswith("<") and not (path in self.units and name in self.units[path].classes):
                 lost += 1

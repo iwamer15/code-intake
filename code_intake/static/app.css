@@ -197,11 +197,14 @@ button.uplist{display:none}
 .story{list-style:none;margin:0;padding:0}
 .story li{display:flex;min-width:0}
 .story .rail{flex:none;width:20px;border-left:2px solid var(--line);margin-left:var(--sp-3)}
-.story button{flex:1;min-width:0;display:grid;grid-template-columns:auto 1fr auto;gap:0 var(--sp-3);align-items:baseline;text-align:left;border:0;background:none;padding:var(--sp-2) var(--sp-3)}
+.story button{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:0 var(--sp-3);align-items:baseline;justify-content:flex-start;text-align:left;border:0;background:none;padding:var(--sp-2) var(--sp-3)}
+/* 名前の幅を先に取る。右の札は、入らないときだけ次の行に送る */
+.story .what{flex:1 1 9em;min-width:0}
+.story .what + span{flex:0 1 auto;margin-left:auto;text-align:right}
 .story button:hover{background:var(--panel2)}
 .story button.on{background:var(--selected);font-weight:400}
 .story .what{font-weight:700;overflow-wrap:anywhere}
-.story .who{grid-column:2/-1;color:var(--muted);font-size:var(--fs-sub);line-height:20px;overflow-wrap:anywhere}
+.story .who{flex:1 1 100%;padding-left:var(--sp-5);color:var(--muted);font-size:var(--fs-sub);line-height:20px;overflow-wrap:anywhere}
 .story .again .what{font-weight:400;color:var(--muted)}
 .how{font-size:var(--fs-small);color:var(--accent);white-space:nowrap}
 .how.weak{color:var(--warn)}

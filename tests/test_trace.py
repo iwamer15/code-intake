@@ -116,6 +116,30 @@ class Trace(unittest.TestCase):
         self.assertEqual(f["calc.js#twice"]["calls"], 2)
         self.assertIn("calc.js#app.get('/api/x')", f)      # 名前のない関数は、書かれた場所で対応づける
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js がない")
+    def test_Nodeの回数は呼ばれた数になる(self):
+        (self.root / "count.mjs").write_text(
+            "const wait = (ms) => new Promise((r) => setTimeout(r, ms));\n"
+            "function total(xs) {\n  return xs.map((x) => x * 2)\n    .reduce((a, b) => a + b, 0);\n}\n"
+            "async function slow() {\n  for (let i = 0; i < 4; i++) await wait(100);\n}\n"        # 途中で書き出しをまたぐ
+            "function* items() {\n  yield 1;\n  yield 2;\n}\n"
+            "const app = { get(p, f) { f(); } };\n"
+            "app.get('/api/x', async () => { [1, 2, 3].forEach((x) => total([x])); await wait(1); });\n"
+            "app.get('/api/y',\n  () => {\n    [1, 2].map((x) => x);\n  });\n"                                 # 関数が次の行から始まる
+            "total([1, 2, 3]);\nawait Promise.all([slow(), slow()]);\n[...items()];\n", "utf-8")
+        j = self.run_cmd("node count.mjs")
+        self.assertEqual(j["status"], "ok", j["log"])
+        f = self.svc.flow_run(self.p)["run"]["funcs"]
+        got = {k.split("#")[1]: v["calls"] for k, v in f.items()}
+        self.assertEqual((got["total"], got["slow"], got["items"], got["app.get('/api/x')"], got["app.get('/api/y')"]), (4, 2, 1, 1, 1))
+        self.assertEqual(got["wait"], 9)
+        self.assertEqual([v for k, v in got.items() if "total" not in k and k.startswith(("<", "("))], [1], got)      # ファイルの先頭部分
+
+    def test_Pythonの無名関数を外側の回数に足さない(self):
+        (self.root / "lam.py").write_text("def pick(xs):\n    return sorted(\n        xs, key=lambda x: -x)\n\n\npick([1, 2, 3])\n", "utf-8")
+        self.assertEqual(self.run_cmd("{python} lam.py")["status"], "ok")
+        self.assertEqual(self.svc.flow_run(self.p)["run"]["funcs"]["lam.py#pick"]["calls"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

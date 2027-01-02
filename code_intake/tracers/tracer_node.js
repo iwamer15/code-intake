@@ -73,6 +73,7 @@ function start() {
   function shortName(n) { n = String(n || ''); n = n.slice(n.lastIndexOf(' ') + 1); return n.slice(n.lastIndexOf('.') + 1); }
 
   const calls = new Map();   // key → 回数
+  const firstAt = new Map(); // key → 同じ行の無名関数のうち、いちばん手前の位置
   const incl = new Map();    // key → ms
   const selft = new Map();
   const keyInfo = new Map(); // key → [rel, line, name]
@@ -88,7 +89,8 @@ function start() {
   post('Profiler.enable');
   post('Profiler.setSamplingInterval', { interval: 10000 });
   post('Profiler.start');
-  if (COUNT) post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+  // detailed にしないと、await や yield から再開するたびに1回と数えられる
+  if (COUNT) post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
 
   function collectCoverage() {
     if (!COUNT) return;
@@ -103,6 +105,11 @@ function start() {
         const name = top ? '<module>' : shortName(fn.functionName);
         const label = name || '(anonymous)';   // 無名関数は、行の位置で処理に対応づける
         const k = key(rel, top ? 1 : lineOf(script.url, r.startOffset), label);
+        if (!name) {             // 1行に重なった無名関数は、外側の回数だけを数える
+          const at = firstAt.get(k);
+          if (at !== undefined && at < r.startOffset) continue;
+          if (at !== r.startOffset) { firstAt.set(k, r.startOffset); calls.delete(k); }
+        }
         calls.set(k, (calls.get(k) || 0) + r.count);
       }
     }
