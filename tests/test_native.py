@@ -198,15 +198,39 @@ class CppRun(unittest.TestCase):
         self.assertNotIn("▶ 本番", j["log"])
         self.assertFalse(j["recorded"])               # 前の実行の記録へ案内しない
 
-    def test_記録が残らないまま止めたら知らせる(self):
-        (self.root / "src" / "calc.cpp").write_text(
-            "#include <chrono>\n#include <thread>\nvoid wait() {\n    std::this_thread::sleep_for(std::chrono::seconds(20));\n}\n"
-            "int main() {\n    wait();\n    return 0;\n}\n", "utf-8")
-        j = self.svc.run(self.p, "動かす", True, ["ビルド"], True)
-        while j["status"] == "running" and j["step"] != "本番":
+    def until(self, j, ok, limit=40):
+        end = time.monotonic() + limit
+        while not ok(j) and j["status"] == "running" and time.monotonic() < end:
             time.sleep(.05)
             j = self.svc.job(j["job"])
-        self.assertEqual((j["status"], j["code"]), ("running", None), j["log"])   # ビルドの終了コードを出さない
+        self.assertTrue(ok(j), j)
+        return j
+
+    def test_1つの関数で止まっても記録が残る(self):
+        for body in ("std::this_thread::sleep_for(std::chrono::seconds(30));", "volatile unsigned long x = 0; for (;;) x = x + 1;"):
+            with self.subTest(body):
+                (self.root / "src" / "calc.cpp").write_text(
+                    "#include <chrono>\n#include <thread>\nvoid wait_load() {\n    " + body + "\n}\n"
+                    "int main() {\n    wait_load();\n    return 0;\n}\n", "utf-8")
+                j = self.svc.run(self.p, "動かす", True, ["ビルド"], True)
+                j = self.until(j, lambda x: x["step"] == "本番")
+                self.assertIsNone(j["code"])                       # ビルドの終了コードを出さない
+                j = self.until(j, lambda x: x.get("now"))
+                self.assertEqual([x["id"] for x in j["now"]], ["src/calc.cpp#main", "src/calc.cpp#wait_load"])
+                self.svc.flow(self.p)                              # 流れを読んだ後は、画面と同じ言葉で示す
+                j = self.svc.job(j["job"])
+                self.assertEqual([x["id"] for x in j["now"]], ["src/calc.cpp#main", "src/calc.cpp#wait_load"])
+                time.sleep(.5)
+                self.svc.stop(j["job"])
+                j = self.svc.job(j["job"])
+                self.assertEqual((j["status"], j["recorded"]), ("stopped", True))
+                f = self.svc.flow_run(self.p)["run"]["funcs"]["src/calc.cpp#wait_load"]
+                self.assertEqual(f["calls"], 1)
+                self.assertGreater(f["self"], 200)                 # 終わっていない処理の時間も数える
+
+    def test_記録が残らないときは知らせる(self):
+        self.svc.save_commands(self.p, [{"name": "待つ", "command": "sleep 30", "timeout": 60}])
+        j = self.svc.run(self.p, "待つ", True, [], True)
         self.svc.stop(j["job"])
         j = self.svc.job(j["job"])
         self.assertEqual((j["status"], j["traced"], j["recorded"]), ("stopped", True, False))

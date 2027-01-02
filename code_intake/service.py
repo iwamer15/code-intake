@@ -579,6 +579,9 @@ class Service:
                 d["now"] = p.overlay({"fn": [[r[0], r[1], r[2], 1, 0, 0] + (["native"] if len(r) > 4 else [])
                                              for r in d["stack"] if len(r) >= 3]})["funcs"]
                 d["now"] = [{"id": k, **p.brief(k)} for k in d["now"]]
+            if not d.get("now"):      # まだ流れを読んでいない。待たせずに、コードの中の名前で示す
+                d["now"] = [{"id": f"{r[0]}#{r[2]}", "name": r[2], "qualname": r[2], "path": r[0], "line": r[1], "kind": "function",
+                             "doc": "", "gloss": ""} for r in d["stack"] if len(r) >= 3 and not str(r[2]).startswith("<")]
         return d
 
     def flow_run(self, project: str) -> dict:
