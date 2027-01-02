@@ -254,17 +254,19 @@ async function verifyTab() {
     out.replaceChildren();
     changedProject();
     if (current !== "verify") toast(`${j.status === "ok" ? "✓" : "×"} 実行が終わりました: ${n}(${word[j.status]})`);
-    if (j.traced) msg.append(h("div", {cls: "row"}, h("button", {cls: j.status === "ok" ? "primary" : "", onclick: () => go("flow")}, "流れの画面で、実際に動いた処理を見る"),
+    if (j.recorded) msg.append(h("div", {cls: "row"}, h("button", {cls: j.status === "ok" ? "primary" : "", onclick: () => go("flow")}, "流れの画面で、実際に動いた処理を見る"),
       h("span", {cls: "sub"}, "どの処理が何回動き、どこで止まったかを、流れに重ねて表示します。")));
+    else if (j.failed_step) {}   // 本番まで進んでいない。下で、どこで失敗したかを示す
+    else if (j.traced) msg.append(box("note", "この実行では、動いた処理の記録が残りませんでした。C++ は、始まってすぐ1つの処理が長く続くと、途中で止めたときに記録が残りません。"));
     else if (trace) msg.append(h("p", {cls: "sub"}, "このコマンドは、どの処理が動いたかを記録できない種類です(記録できるのは、Pythonのファイルやモジュール、Node.jsのファイル、記録用の写しでビルドした C++ と Rust)。出力だけを表示しました。"));
-    if (before && j.failed_step) msg.prepend(box("error", `記録用の写しで「${j.failed_step}」に失敗しました。計測を入れたことで通らなくなった可能性もあります。`),
-      h("div", {cls: "row"}, h("button", {onclick: () => run(n, true, null)}, "C++・Rustは記録せずに実行")));
     if (before) msg.append(h("p", {cls: "sub"}, `この実行は記録用の写し(${j.copy ? j.copy.dest : "ツールの作業フォルダ"})の中で行いました。結果のファイルは写しの中にあります。`));
     if (j.status !== "ok" && j.status !== "stopped") msg.prepend(act("Copilotに直してもらう文を作る", err, async () => {
       const area = h("textarea", {"aria-label": "Copilotに渡す文"}); area.value = (await api("ai_message", {job: j.job})).text;
       msg.replaceChildren(box("warn", "エラーの内容と、関係するコードを含みます。社外に出してよいかを確かめてから貼ってください。"), area,
         h("div", {cls: "row"}, h("button", {cls: "primary", onclick: () => copy(area.value, area)}, "コピー"), h("button", {onclick: () => go("apply")}, "回答を受け取ったら「反映する」へ")));
     }, "primary", "作っています…"));
+    if (before && j.failed_step && j.status !== "stopped") msg.prepend(box("error", `記録用の写しで「${j.failed_step}」に失敗しました。計測を入れたことで通らなくなった可能性もあります。`),
+      h("div", {cls: "row"}, h("button", {onclick: () => run(n, true, null)}, "C++・Rustは記録せずに実行")));
   }
   await draw();
   return [h("section", {cls: "card"}, h("h1", {}, "書き間違いを調べる"), h("p", {cls: "sub"}, "コードは実行しません。Pythonは文法全体を、ほかの言語はかっこや文字列の閉じ忘れを調べます。"),

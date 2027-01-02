@@ -1,6 +1,14 @@
 import http.client
 import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
 import threading
+import time
+import unittest
+from pathlib import Path
 
 from code_intake.server import Server
 
@@ -66,3 +74,37 @@ class ServerTest(Base):
         self.assertEqual(call("plan", project=root, path="../x.py", code="x=1")[0], 400)
         self.assertEqual(call("plan", project=root)[0], 400)
         self.assertEqual(call("apply", plan=p["plan"], decisions={}, sha="")[1]["code"], "stale")
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows では終わり方が違う")
+class Close(unittest.TestCase):
+    """ウィンドウを閉じたら、動かしているコマンドも残さない。"""
+
+    def check(self, sig):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "p"
+            root.mkdir()
+            (root / "wait.py").write_text("import os, time\nopen('pid', 'w').write(str(os.getpid()))\ntime.sleep(30)\n", "utf-8")
+            code = ("import sys\nfrom pathlib import Path\nfrom code_intake.server import serve\nfrom code_intake.service import Service\n"
+                    "from code_intake.store import Store\ns = Service(Store(Path(sys.argv[1]) / 'home'))\np = sys.argv[1] + '/p'\n"
+                    "s.save_commands(p, [{'name': 'w', 'command': '{python} wait.py', 'timeout': 60}])\ns.run(p, 'w', False)\nserve(s, 0, False)\n")
+            tool = subprocess.Popen([sys.executable, "-c", code, str(root.parent)], cwd=Path(__file__).resolve().parent.parent,
+                                    stdout=subprocess.PIPE, text=True)
+            self.addCleanup(tool.stdout.close)
+            self.addCleanup(tool.kill)
+            while "終了するには" not in tool.stdout.readline():
+                self.assertIsNone(tool.poll())
+            until = time.monotonic() + 10
+            while not ((root / "pid").exists() and (root / "pid").read_text()) and time.monotonic() < until:
+                time.sleep(.05)
+            pid = int((root / "pid").read_text())
+            time.sleep(.2)
+            tool.send_signal(sig)
+            tool.wait(10)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_閉じたら止める(self):
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(sig):
+                self.check(sig)

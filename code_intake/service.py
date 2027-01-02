@@ -571,6 +571,8 @@ class Service:
                 self.store.put(f"trace:{root}", {"name": job.name, "status": d["status"], "seconds": d["seconds"],
                                                   "at": time.time(), "snap": snap, "copy": job.copy})
             job.saved = True
+        if d["status"] != "running":
+            d["recorded"] = bool(d["traced"] and job.trace())     # 書き出す前に止まると、記録は残らない
         if d["stack"]:    # いま動いている処理を、流れの画面と同じ言葉で示す
             p = self.projects.get(root)
             if p:

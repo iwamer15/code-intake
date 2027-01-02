@@ -174,6 +174,7 @@ class CppRun(unittest.TestCase):
         before = digest(self.root)
         j = self.go("動かす", trace=True, before=["ビルド"], record_native=True)
         self.assertEqual(j["status"], "ok", j["log"])
+        self.assertTrue(j["recorded"])
         self.assertIn("▶ ビルド", j["log"])
         f = self.svc.flow_run(self.p)["run"]["funcs"]
         self.assertEqual(f["src/calc.cpp#divide"]["calls"], 3)
@@ -195,6 +196,20 @@ class CppRun(unittest.TestCase):
         j = self.go("動かす", trace=True, before=["壊れたビルド"], record_native=True)
         self.assertEqual((j["status"], j["failed_step"]), ("failed", "壊れたビルド"))
         self.assertNotIn("▶ 本番", j["log"])
+        self.assertFalse(j["recorded"])               # 前の実行の記録へ案内しない
+
+    def test_記録が残らないまま止めたら知らせる(self):
+        (self.root / "src" / "calc.cpp").write_text(
+            "#include <chrono>\n#include <thread>\nvoid wait() {\n    std::this_thread::sleep_for(std::chrono::seconds(20));\n}\n"
+            "int main() {\n    wait();\n    return 0;\n}\n", "utf-8")
+        j = self.svc.run(self.p, "動かす", True, ["ビルド"], True)
+        while j["status"] == "running" and j["step"] != "本番":
+            time.sleep(.05)
+            j = self.svc.job(j["job"])
+        self.assertEqual((j["status"], j["code"]), ("running", None), j["log"])   # ビルドの終了コードを出さない
+        self.svc.stop(j["job"])
+        j = self.svc.job(j["job"])
+        self.assertEqual((j["status"], j["traced"], j["recorded"]), ("stopped", True, False))
 
     def test_記録しないなら写しを作らない(self):
         j = self.go("ビルド", trace=False)

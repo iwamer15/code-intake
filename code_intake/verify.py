@@ -273,7 +273,7 @@ class Job:
         with self.lock:
             text = decode_log(bytes(self.log))
         running = self.status == "running"
-        d = {"job": self.id, "command": self.command, "status": self.status, "code": self.code,
+        d = {"job": self.id, "command": self.command, "status": self.status, "code": None if running else self.code,   # 途中は、前の段の終了コードを出さない
              "log": ("(前半は省略)\n" if self.dropped else "") + text,
              "seconds": round(time.monotonic() - self.started if running else self.seconds, 2),
              "traced": self.traced, "stack": (self.trace() or {}).get("stack", []) if running else []}

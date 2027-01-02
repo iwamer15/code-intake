@@ -6,6 +6,7 @@ import hmac
 import json
 import secrets
 import sys
+import signal
 import threading
 import traceback
 import webbrowser
@@ -225,6 +226,12 @@ def serve(service: Service, port: int = 0, open_browser: bool = True):
     print("終了するには、画面の「終了」を押すか、このウィンドウを閉じてください。", flush=True)
     if open_browser:
         threading.Thread(target=webbrowser.open, args=(srv.url,), daemon=True).start()
+    # ウィンドウを閉じたときも、動かしているコマンドを止めてから終わる
+    def leave(*_):
+        raise KeyboardInterrupt
+    for name in ("SIGHUP", "SIGTERM"):
+        if hasattr(signal, name) and threading.current_thread() is threading.main_thread():
+            signal.signal(getattr(signal, name), leave)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

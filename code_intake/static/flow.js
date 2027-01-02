@@ -40,10 +40,9 @@ async function flowTab(focus) {
       return;
     }
     // 起動用ファイルがあればそれを、なければ最も多くの処理が動くものを最初に開く
-    const again = focus || last.id;
+    const again = focus || (d.files.some(f => f.funcs.some(x => x.id === last.id)) ? last.id : "");
     const first = d.entries.find(e => e.id === last.entry) || d.entries.find(e => e.kind === "起動用ファイル" && e.size) || d.entries.filter(e => e.rank < 9).reduce((a, e) => !a || e.size > a.size ? e : a, null) || d.entries[0];
-    if (first) await openEntry(first.id); else { view.left = "file"; drawLeft(); mid.replaceChildren(h("div", {cls: "body"}, h("h2", {}, "始まりの場所が見つかりません"), h("p", {}, "部品だけのプロジェクトと思われます。左のファイルから、処理を1つ選んでください。"))); }
-    if (again && (focus || d.files.some(f => f.funcs.some(x => x.id === again)))) await openFunc(again, !focus);
+    if (first) await openEntry(first.id, false, again, !!focus); else { view.left = "file"; drawLeft(); mid.replaceChildren(h("div", {cls: "body"}, h("h2", {}, "始まりの場所が見つかりません"), h("p", {}, "部品だけのプロジェクトと思われます。左のファイルから、処理を1つ選んでください。"))); if (again) await openFunc(again, !focus); }
   }
 
   /* 左: 始まり・ファイル・検索 */
@@ -78,7 +77,8 @@ async function flowTab(focus) {
   }
 
   /* 中央: 起動から順に */
-  async function openEntry(id, picked) {
+  // func: 最初に開く処理。後から開き直すと、その間に押した処理を上書きしてしまうので、ここで1回だけ開く
+  async function openEntry(id, picked, func, show) {
     const held = left.contains(document.activeElement);
     view.entry = id; view.left = "entry"; drawLeft();
     if (held) left.querySelector(".pick.on")?.focus({preventScroll: true});
@@ -87,13 +87,13 @@ async function flowTab(focus) {
     mid.replaceChildren(busy("順番をたどっています…"));
     let story;
     try { story = await api("flow_story", {project: state.project, entry: id}); }
-    catch (e) { if (view.entry === id) mid.replaceChildren(h("div", {cls: "body"}, failed(e, () => openEntry(id, picked)))); return; }
+    catch (e) { if (view.entry === id) mid.replaceChildren(h("div", {cls: "body"}, failed(e, () => openEntry(id, picked, func, show)))); return; }
     if (view.entry !== id) return;   // 待っている間に、別の始まりが選ばれた
     view.story = story;
     drawMid();
     drawNav();
-    const first = view.story.rows[0];
-    if (first) await openFunc(first.id, true);
+    const first = func || view.story.rows[0]?.id;
+    if (first) await openFunc(first, !show);
   }
   function drawMid() {
     const s = view.story, body = h("div", {cls: "body"}), ready = rove(body, "[data-id]");
