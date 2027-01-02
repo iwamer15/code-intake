@@ -224,7 +224,9 @@ class CppRun(unittest.TestCase):
                 self.svc.stop(j["job"])
                 j = self.svc.job(j["job"])
                 self.assertEqual((j["status"], j["recorded"]), ("stopped", True))
-                f = self.svc.flow_run(self.p)["run"]["funcs"]["src/calc.cpp#wait_load"]
+                run = self.svc.flow_run(self.p)["run"]
+                self.assertEqual(run["entry"], "src/calc.cpp|src/calc.cpp#main")
+                f = run["funcs"]["src/calc.cpp#wait_load"]
                 self.assertEqual(f["calls"], 1)
                 self.assertGreater(f["self"], 200)                 # 終わっていない処理の時間も数える
 

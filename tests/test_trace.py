@@ -54,6 +54,19 @@ class Trace(unittest.TestCase):
         self.assertEqual(run["lost"], 0)
         self.assertFalse(self.svc.jobs[j["job"]][1]._tmp.exists())      # 一時ファイルは片付ける
 
+    def test_実際に動いた始まりを選ぶ(self):
+        for command, want in (("{python} main.py data/beam.csv", "main.py|main.py#__main__"),       # 同じ処理を含む 起動.bat より先
+                              ("{python} main.py data/zero.csv", "main.py|main.py#__main__"),       # 途中で止まっても
+                              ('{python} tests/only_import.py', "")):                                # 読み込んだだけなら選ばない
+            with self.subTest(command):
+                (self.root / "tests").mkdir(exist_ok=True)
+                (self.root / "tests" / "only_import.py").write_text("import sys\nsys.path.insert(0, '.')\nimport main\n", "utf-8")
+                self.run_cmd(command)
+                run = self.svc.flow_run(self.p)["run"]
+                self.assertEqual(run["entry"], want)
+                if want:
+                    self.assertIn(want, [e["id"] for e in self.svc.flow(self.p)["entries"]])
+
     def test_止まった処理を示す(self):
         j = self.run_cmd("{python} main.py data/zero.csv")
         self.assertEqual(j["status"], "failed")

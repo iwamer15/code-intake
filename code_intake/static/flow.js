@@ -1,6 +1,8 @@
 /* ---- 流れを見る ---- */
 const flowLast = {};   // 読み直しても、見ていた場所に戻れるようにする
-async function flowTab(focus) {
+// at: 開く処理の id。{run: true} なら、記録した実行が始まった所
+async function flowTab(at) {
+  const focus = typeof at === "string" ? at : "";
   const root = h("div", {cls: "panes three", "data-show": "story"}, h("div", {}), busy("プログラムを読んでいます。ファイルが多いと、初回だけ少し時間がかかります…"));
   // 狭い画面では区画を1つずつ見せる。どれを見せるかを切り替える帯
   const nav = h("div", {cls: "panenav", role: "group", "aria-label": "見る区画"});
@@ -40,9 +42,13 @@ async function flowTab(focus) {
       return;
     }
     // 起動用ファイルがあればそれを、なければ最も多くの処理が動くものを最初に開く
+    // 記録へ案内されたときと、新しい記録を初めて見るときは、実際に動いた始まりを開く
+    const ran = view.run && !focus && (at?.run || last.run !== view.run.at) && d.entries.find(e => e.id === view.run.entry);
+    if (ran) { last.entry = ran.id; if (!view.run.funcs[last.id]) last.id = ""; }
+    last.run = view.run?.at;
     const again = focus || (d.files.some(f => f.funcs.some(x => x.id === last.id)) ? last.id : "");
     const first = d.entries.find(e => e.id === last.entry) || d.entries.find(e => e.kind === "起動用ファイル" && e.size) || d.entries.filter(e => e.rank < 9).reduce((a, e) => !a || e.size > a.size ? e : a, null) || d.entries[0];
-    if (first) await openEntry(first.id, false, again, !!focus); else { view.left = "file"; drawLeft(); mid.replaceChildren(h("div", {cls: "body"}, h("h2", {}, "始まりの場所が見つかりません"), h("p", {}, "部品だけのプロジェクトと思われます。左のファイルから、処理を1つ選んでください。"))); if (again) await openFunc(again, !focus); }
+    if (first) { await openEntry(first.id, false, again, !!focus); if (ran) left.querySelector(".pick.on")?.scrollIntoView({block: "nearest"}); } else { view.left = "file"; drawLeft(); mid.replaceChildren(h("div", {cls: "body"}, h("h2", {}, "始まりの場所が見つかりません"), h("p", {}, "部品だけのプロジェクトと思われます。左のファイルから、処理を1つ選んでください。"))); if (again) await openFunc(again, !focus); }
   }
 
   /* 左: 始まり・ファイル・検索 */

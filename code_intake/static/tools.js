@@ -254,7 +254,7 @@ async function verifyTab() {
     out.replaceChildren();
     changedProject();
     if (current !== "verify") toast(`${j.status === "ok" ? "✓" : "×"} 実行が終わりました: ${n}(${word[j.status]})`);
-    if (j.recorded) msg.append(h("div", {cls: "row"}, h("button", {cls: j.status === "ok" ? "primary" : "", onclick: () => go("flow")}, "流れの画面で、実際に動いた処理を見る"),
+    if (j.recorded) msg.append(h("div", {cls: "row"}, h("button", {cls: j.status === "ok" ? "primary" : "", onclick: () => go("flow", {run: true})}, "流れの画面で、実際に動いた処理を見る"),
       h("span", {cls: "sub"}, "どの処理が何回動き、どこで止まったかを、流れに重ねて表示します。")));
     else if (j.failed_step) {}   // 本番まで進んでいない。下で、どこで失敗したかを示す
     else if (j.traced) msg.append(box("note", "この実行では、動いた処理の記録が残りませんでした。始まってすぐに止めたときや、記録できる処理が動かなかったときは残りません。"));

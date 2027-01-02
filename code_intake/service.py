@@ -595,7 +595,8 @@ class Service:
         changed = [u.path for u in p.units.values() if (root / u.path).exists() and (root / u.path).stat().st_mtime > rec["at"]]
         exc = rec["snap"].get("exc")
         return {"run": {"name": rec["name"], "status": rec["status"], "seconds": rec["seconds"], "at": rec["at"], "lang": rec["snap"].get("lang"),
-                        "changed": changed[:20], "error": exc, "copy": rec.get("copy", ""), **o}}
+                        "changed": changed[:20], "error": exc, "copy": rec.get("copy", ""),
+                        "entry": p.ran_entry(o["funcs"], rec["snap"].get("main") or ""), **o}}
 
     def forget_run(self, project: str) -> dict:
         root = project_root(project)

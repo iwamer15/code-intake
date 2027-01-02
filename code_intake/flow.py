@@ -381,6 +381,34 @@ class Project:
             return list(dict.fromkeys(out))
         return self._file_starts(path) if e["func"] == "" or language_for(path) is HTML else self._file_starts(path, e["func"])
 
+    def _reach(self, starts: list[str]) -> set[str]:
+        mine: set[str] = set()
+        stack = list(starts)
+        while stack:
+            x = stack.pop()
+            if x not in mine:
+                mine.add(x)
+                stack += [y["to"] for y in self.out.get(x, [])]
+        return mine
+
+    def ran_entry(self, ran: dict, main: str = "") -> str:
+        """記録した実行が始まった起動点。最初の処理が動いていないものは選ばず、見つからなければ空。"""
+        best, top = "", None
+        for e in self.entries():
+            script = not e["func"] and e["path"] not in self.units
+            if script:       # 起動用ファイルは、そこから始まるプログラムの入り口が動いたかで見る
+                heads = [self._file_starts(s["target"])[-1:] for s in launch.script_steps(self.root, self.root / e["path"]) if s["target"]]
+                heads = [x for h in heads for x in h]
+            else:
+                heads = [e["func"]]
+            if not any(x in ran for x in heads):
+                continue
+            # 記録したのはプログラムそのものなので、それを起動用ファイルより先に選ぶ。同じなら、動いた処理を多く含むもの
+            score = (bool(main) and e["path"] == main, not script, len(self._reach(self._starts(e)) & ran.keys()))
+            if top is None or score > top:
+                best, top = e["id"], score
+        return best
+
     def _file_starts(self, path: str, fid: str = "") -> list[str]:
         out = []
         for p in reversed(self.chain(path)):      # 先に読み込まれるものから
@@ -483,13 +511,7 @@ class Project:
         entries = self.entries()
         reached: set[str] = set()
         for e in entries:
-            mine: set[str] = set()
-            stack = self._starts(e)
-            while stack:
-                x = stack.pop()
-                if x not in mine:
-                    mine.add(x)
-                    stack += [y["to"] for y in self.out.get(x, [])]
+            mine = self._reach(self._starts(e))
             reached |= mine
             e["size"] = len(mine)
             e["doc"] = self.units[e["path"]].doc if e["path"] in self.units else ""
